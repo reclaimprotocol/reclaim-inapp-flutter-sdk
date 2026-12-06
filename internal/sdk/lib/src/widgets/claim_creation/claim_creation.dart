@@ -12,6 +12,7 @@ import '../../exception/exception.dart';
 import '../../logging/logging.dart';
 import '../../services/reclaim_owner_keys.dart';
 import '../../services/session.dart';
+import '../../ui/claim_creation_webview/builder_request_events.dart';
 import '../../ui/dev/dev.dart';
 import '../../utils/future.dart';
 import '../../utils/list.dart';
@@ -124,6 +125,20 @@ class ClaimCreationController extends ObservableNotifier<ClaimCreationController
 
   void canExpectManyClaims(bool canExpectManyClaims) {
     value = value.copyWith(canExpectManyClaims: canExpectManyClaims);
+  }
+
+  /// Records an attempt for [requestId] and returns its 1-based count.
+  ///
+  /// Wraps [computeClaimAttempt] to persist the count in
+  /// [ClaimCreationControllerState.attemptCountByRequestId], the observable
+  /// state that both the claim-creation webview (to build
+  /// `request_claim_created`) and `ClaimCreationController.lastInstance`
+  /// callers outside the widget tree (to build the matching
+  /// `request_claim_completed`) read from.
+  int recordClaimAttempt(String? requestId) {
+    final result = computeClaimAttempt(value.attemptCountByRequestId, requestId);
+    value = value.copyWith(attemptCountByRequestId: result.attemptCountByRequestId);
+    return result.attempt;
   }
 
   /// Checks if AI proofs should be shown instead of an error
@@ -469,10 +484,9 @@ class ClaimCreationController extends ObservableNotifier<ClaimCreationController
         logger.info(
           'Count of groups found by finding first match of element with selection regex: ${responseSelectionParamRegexMatch?.groupCount}',
         );
-        final List<String?>? responseSelectionParamValue = responseSelectionParamRegexMatch?.groups(
-          // generate list of indices from 1 to length of responseMatchParamKeys
-          List<int>.generate(responseMatchParamKeys.length, (i) => i + 1),
-        );
+        final List<String?>? responseSelectionParamValue = responseSelectionParamRegexMatch == null
+            ? null
+            : getRegexParameterValues(responseSelectionParamRegexMatch, responseMatchParamKeys.toList());
         logger.info(
           'count of parameter values that can be obtained from matched groups: ${responseSelectionParamValue?.length}',
         );
@@ -626,11 +640,20 @@ class ClaimCreationController extends ObservableNotifier<ClaimCreationController
         "httpProviderId": httpProviderId,
         "providerName": value.httpProvider?.name ?? httpProviderId,
       };
+      // The event itself ships at INFO for session analytics, so it stays small
+      // and capped. The full input is verbose-only: it carries secretParams and
+      // the owner private key, and is logged untruncated at FINEST so it exists
+      // only when the user turned troubleshooting on.
       log.event(Level.INFO.withEvent(LogEventType.CLAIM_CREATION_STARTED), {
         'createClaim.id': proofRequest.requestData.requestIdentifier,
-        if (logging.isDebugging) 'createClaimInput': json.encode(createClaimInput),
         'createClaimOptions': proofRequest.createClaimOptions,
       });
+      log.finest(
+        () => {
+          'createClaim.id': proofRequest.requestData.requestIdentifier,
+          'createClaimInput': json.encode(createClaimInput),
+        }.toString(),
+      );
 
       DevController.shared.push('createClaimInput', createClaimInput);
 

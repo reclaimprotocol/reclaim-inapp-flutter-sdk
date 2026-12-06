@@ -18,11 +18,13 @@ class ReclaimThemeProvider extends StatefulWidget {
     super.key,
     required this.builder,
     required this.applicationId,
+    this.appInfo,
     this.isApplicationLevel = false,
     this.locale,
   });
 
   final String? applicationId;
+  final AppInfo? appInfo;
   final WidgetBuilder builder;
   final bool isApplicationLevel;
   final String? locale;
@@ -208,13 +210,14 @@ class ReclaimThemeProvider extends StatefulWidget {
 
     final textTheme = font.textTheme(theme.textTheme);
 
+    final typography = Typography.material2021(platform: theme.platform, colorScheme: theme.colorScheme);
+    TextTheme withColorOf(TextTheme base) {
+      final color = base.bodyMedium?.color;
+      return textTheme.apply(displayColor: color, bodyColor: color, decorationColor: color);
+    }
+
     theme = theme.copyWith(
-      typography: Typography.material2021(
-        platform: theme.platform,
-        colorScheme: theme.colorScheme,
-        black: textTheme,
-        white: textTheme,
-      ),
+      typography: typography.copyWith(black: withColorOf(typography.black), white: withColorOf(typography.white)),
       primaryTextTheme: textTheme,
       textTheme: textTheme,
     );
@@ -231,6 +234,7 @@ class _ReclaimThemeProviderState extends State<ReclaimThemeProvider> {
 
   AppInfo? _appInfo;
   bool _isLoading = false;
+  int _appInfoLoadGeneration = 0;
 
   @override
   void initState() {
@@ -241,12 +245,19 @@ class _ReclaimThemeProviderState extends State<ReclaimThemeProvider> {
   @override
   void didUpdateWidget(ReclaimThemeProvider oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.applicationId != widget.applicationId) {
+    if (oldWidget.applicationId != widget.applicationId || oldWidget.appInfo != widget.appInfo) {
       _loadAppInfo();
     }
   }
 
   void _loadAppInfo() {
+    final generation = ++_appInfoLoadGeneration;
+    final providedAppInfo = widget.appInfo;
+    if (providedAppInfo != null) {
+      _appInfo = providedAppInfo;
+      _isLoading = false;
+      return;
+    }
     final applicationId = widget.applicationId;
     if (applicationId == null) {
       _appInfo = null;
@@ -267,20 +278,18 @@ class _ReclaimThemeProviderState extends State<ReclaimThemeProvider> {
         .timeout(_loadTimeout)
         .then((appInfo) {
           ReclaimThemeProvider._resolvedAppInfo[applicationId] = appInfo;
-          if (mounted) {
-            setState(() {
-              _appInfo = appInfo;
-              _isLoading = false;
-            });
-          }
+          if (!mounted || generation != _appInfoLoadGeneration) return;
+          setState(() {
+            _appInfo = appInfo;
+            _isLoading = false;
+          });
         })
         .catchError((Object error) {
           // On error or timeout, fall through to render the default theme
-          if (mounted) {
-            setState(() {
-              _isLoading = false;
-            });
-          }
+          if (!mounted || generation != _appInfoLoadGeneration) return;
+          setState(() {
+            _isLoading = false;
+          });
         });
   }
 

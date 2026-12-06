@@ -20,8 +20,9 @@ class SessionManager {
   Future<SessionStartResponse> startSession(
     String applicationId,
     String providerId,
-    SessionProvider sessionProvider,
-  ) async {
+    SessionProvider sessionProvider, {
+    bool reportLegacyLifecycle = true,
+  }) async {
     try {
       final session = await sessionProvider();
 
@@ -29,7 +30,9 @@ class SessionManager {
         SessionIdentity(appId: applicationId, providerId: providerId, sessionId: session.sessionId),
       );
 
-      await onSessionStarted(session.sessionId);
+      if (reportLegacyLifecycle) {
+        await onSessionStarted(session.sessionId);
+      }
 
       return SessionStartResponse(identity: identity, sessionInformation: session);
     } on ReclaimSessionException {

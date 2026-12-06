@@ -171,9 +171,14 @@ class VerificationController extends ObservableNotifier<VerificationState> {
         request.applicationId,
         request.providerId,
         request.sessionProvider,
+        reportLegacyLifecycle: request.builderExecution == null,
       );
       final response = await _startingSession;
-      final appInfoFuture = AppInfo.fromAppId(request.applicationId);
+      final appInfoFuture = request.appInfo != null
+          ? Future.value(request.appInfo!)
+          : request.builderExecution != null
+          ? Future.value(const AppInfo(appName: '', appImage: '', isRecurring: false))
+          : AppInfo.fromAppId(request.applicationId);
       _identity = response.identity;
       final sessionInformation = response.sessionInformation;
       _sessionInformation = sessionInformation;
@@ -181,19 +186,26 @@ class VerificationController extends ObservableNotifier<VerificationState> {
 
       _log.info('Session started: ${sessionInformation.sessionId}');
 
-      await SDKVersionInformation().verifyUpdateRequirement();
+      if (request.builderExecution == null) {
+        await SDKVersionInformation().verifyUpdateRequirement();
+      }
 
       final verificationFlowManager = VerificationFlowManager();
 
-      _attestorUrlUpdatesSubscription = verificationFlowManager.startAttestorUrlUpdates(identity);
+      if (request.builderExecution == null) {
+        _attestorUrlUpdatesSubscription = verificationFlowManager.startAttestorUrlUpdates(identity);
+      }
 
       _log.info('Fetching provider ${request.providerId} with version: ${sessionInformation.version}');
-      final provider = await verificationFlowManager.fetchRequestedProvider(
-        applicationId: request.applicationId,
-        providerId: request.providerId,
-        sessionInformation: sessionInformation,
-        version: sessionInformation.version,
-      );
+      final builderExecution = request.builderExecution;
+      final provider =
+          builderExecution?.provider ??
+          await verificationFlowManager.fetchRequestedProvider(
+            applicationId: request.applicationId,
+            providerId: request.providerId,
+            sessionInformation: sessionInformation,
+            version: sessionInformation.version,
+          );
       _log.info('Provider fetched with version: ${provider.version}');
       // Dumping provider information as JSON for debugging
       // Useful for consumers that override provider
@@ -206,12 +218,14 @@ class VerificationController extends ObservableNotifier<VerificationState> {
         explicitUseTeeOperator: providerUsesOprfMpc ? true : options.useTeeOperator,
       );
 
-      await const SessionManager().onRequestedProvidersFetched(
-        applicationId: request.applicationId,
-        providerId: request.providerId,
-        sessionId: sessionInformation.sessionId,
-        useTEE: Attestor.instance.useTeeOperator,
-      );
+      if (builderExecution == null) {
+        await const SessionManager().onRequestedProvidersFetched(
+          applicationId: request.applicationId,
+          providerId: request.providerId,
+          sessionId: sessionInformation.sessionId,
+          useTEE: Attestor.instance.useTeeOperator,
+        );
+      }
 
       final clearingWebStorage = verificationFlowManager.clearWebStorageIfRequired(
         identity,
@@ -244,17 +258,21 @@ class VerificationController extends ObservableNotifier<VerificationState> {
 
       _log.info('Fetching attestor authentication request');
 
-      await _onFetchAttestorAuthenticationRequest(
-        provider,
-        SessionAttestorAuthRequest(
-          appId: request.applicationId,
-          providerId: request.providerId,
-          sessionId: sessionInformation.sessionId,
-          signature: sessionInformation.signature,
-          timestamp: sessionInformation.timestamp,
-          resolvedVersion: sessionInformation.version.resolvedVersion,
-        ),
-      );
+      if (builderExecution != null) {
+        value = value.copyWith(attestorAuthenticationRequest: await builderExecution.attestorAuthenticationRequest());
+      } else {
+        await _onFetchAttestorAuthenticationRequest(
+          provider,
+          SessionAttestorAuthRequest(
+            appId: request.applicationId,
+            providerId: request.providerId,
+            sessionId: sessionInformation.sessionId,
+            signature: sessionInformation.signature,
+            timestamp: sessionInformation.timestamp,
+            resolvedVersion: sessionInformation.version.resolvedVersion,
+          ),
+        );
+      }
 
       _log.info('Waiting for web storage to be cleared');
 
@@ -292,7 +310,8 @@ class VerificationController extends ObservableNotifier<VerificationState> {
 
     final HawkeyeInterceptionOptions interceptorOptions = await featureFlagsProvider
         .get(FeatureFlag.interceptionOptions)
-        .then(HawkeyeInterceptionOptions.fromString);
+        .then(HawkeyeInterceptionOptions.fromString)
+        .then((options) => options.withProviderSettings(provider.interceptorSettings));
     final pageLoadedCompletedDebounceTimeoutMs = await featureFlagsProvider
         .get(FeatureFlag.pageLoadedCompletedDebounceTimeoutMs)
         .then((value) => value.toInt());
@@ -356,7 +375,8 @@ class VerificationController extends ObservableNotifier<VerificationState> {
 
     final HawkeyeInterceptionOptions interceptorOptions = await featureFlagsProvider
         .get(FeatureFlag.interceptionOptions)
-        .then(HawkeyeInterceptionOptions.fromString);
+        .then(HawkeyeInterceptionOptions.fromString)
+        .then((options) => options.withProviderSettings(provider.interceptorSettings));
 
     final pageLoadedCompletedDebounceTimeoutMs = await featureFlagsProvider
         .get(FeatureFlag.pageLoadedCompletedDebounceTimeoutMs)
@@ -378,6 +398,12 @@ class VerificationController extends ObservableNotifier<VerificationState> {
   }
 
   Future<void> onManualVerificationRequestSubmitted() async {
+    if (request.builderExecution != null) {
+      updateException(
+        const ReclaimVerificationCancelledException('Manual verification is not available in Builder mode'),
+      );
+      return;
+    }
     const SessionManager().onManualVerificationRequestSubmitted(
       applicationId: request.applicationId,
       sessionId: sessionInformation.sessionId,
@@ -414,13 +440,15 @@ class VerificationController extends ObservableNotifier<VerificationState> {
 
     _lastReportedException = exception;
 
-    const SessionManager().onReclaimException(
-      applicationId: request.applicationId,
-      sessionId: _sessionInformation?.sessionId ?? '',
-      providerId: request.providerId,
-      exception: exception,
-      errorCallbackUrl: options.errorCallbackUrl,
-    );
+    if (request.builderExecution == null) {
+      const SessionManager().onReclaimException(
+        applicationId: request.applicationId,
+        sessionId: _sessionInformation?.sessionId ?? '',
+        providerId: request.providerId,
+        exception: exception,
+        errorCallbackUrl: options.errorCallbackUrl,
+      );
+    }
   }
 
   void updateException(ReclaimException exception, [StackTrace? stackTrace]) {

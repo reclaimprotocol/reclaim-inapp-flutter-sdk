@@ -191,7 +191,16 @@ class AttestorTeeClient extends AttestorPlatform {
         return WitnessData(
           id: sig['attestor_address'] ?? '',
           url: attestorUrl,
-          claimAttestation: VerificationCredentials.fromJson(sig),
+          // `sig` is the attestor's raw signature map, which carries no
+          // `type` — this SDK decides the attestation kind rather than
+          // reading it off the wire. Building the credentials here instead of
+          // through `fromJson` keeps that decision explicit.
+          claimAttestation: VerificationCredentials(
+            type: embeddedAttestorType,
+            attestorAddress: sig['attestor_address'] ?? '',
+            claimSignature: sig['claim_signature'] ?? '',
+            attestationReport: sig['attestation_report'],
+          ),
         );
       }).toList(),
       publicData: null, // TEE operator doesn't provide public data

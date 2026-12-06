@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:intl/intl.dart';
 import 'package:logging/logging.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:reclaim_tee_operator_flutter/reclaim_tee_operator_flutter.dart'
+    show BackgroundWorker, ReceivePort, Runnable, SendPort, WorkerManager;
 
 import '../../attestor.dart';
 import '../build_env.dart';
@@ -22,7 +25,7 @@ export 'event_type.dart';
 
 bool metadataLoggingEnabled = false;
 
-/// This is the logger we use in the sdk
+/// The logger used throughout the SDK.
 final Logger logging = _createSdkLogger();
 
 typedef ThrowErrorCallback = Exception Function();
@@ -44,9 +47,8 @@ extension LevelExtension on Level {
 }
 
 extension LoggerExtension on Logger {
-  /// Create a new child [Logging] instance with a [name].
-  ///
-  /// The full name of this new Logging will be this logging's full name + the [name].
+  /// Creates a child [Logger] whose full name appends [name] to this
+  /// logger's full name.
   Logger child(String name) {
     return Logger('$fullName.$name');
   }
@@ -56,18 +58,54 @@ extension LoggerExtension on Logger {
     log(canUseInfo ? Level.INFO : (level ?? Level.FINEST), message);
   }
 
-  /// Log with an event type
+  /// Logs a record tagged with an event type.
   ///
   /// ```dart
-  /// log.event(Level.INFO.withEvent(LogEventType.pass), 'message');
+  /// log.event(Level.INFO.withEvent(LogEventType.VERIFICATION_FLOW_STARTED), 'message');
   /// ```
   void event(LevelWithEvent levelEvent, Object? message, [Object? error, StackTrace? stackTrace]) =>
       log(levelEvent, message, error, stackTrace);
 
   bool get isDebugging => level < Level.INFO || kDebugMode;
 
+  /// Emits exactly one record for information that is worth having by default
+  /// but unsafe or too large to ship in full.
+  ///
+  /// - When verbose records are actually being kept (troubleshooting mode),
+  ///   logs [detail] at [Level.FINEST]: untruncated and unredacted, because a
+  ///   record at that level only exists because the user asked for it.
+  /// - Otherwise logs [summary] at [level] (INFO by default), where it is
+  ///   capped and redacted by the pipeline.
+  ///
+  /// Never both, so nothing is logged twice.
+  ///
+  /// Both arguments are callbacks so the cost of the branch that is not taken
+  /// is never paid — building the full payload is skipped entirely on the
+  /// default log level.
+  ///
+  /// The gate is [isLoggable], not [isDebugging]: a debug build sitting at the
+  /// INFO threshold reports `isDebugging == true` while FINEST records are
+  /// still being dropped, which would log the detail into the void and emit
+  /// nothing at all.
+  void infoOrFinest(Object? Function() summary, Object? Function() detail, {Level level = Level.INFO}) {
+    if (isLoggable(Level.FINEST)) {
+      log(Level.FINEST, detail);
+    } else {
+      log(level, summary);
+    }
+  }
+
+  /// Redacts sensitive values in [content] before it becomes part of a log
+  /// message.
+  ///
+  /// [content] is truncated first: the record is capped at the same length
+  /// further down the pipeline anyway (see [LogEntry.truncateLogString]), and
+  /// redaction cost is linear in the input, so an unbounded provider payload
+  /// would otherwise scan megabytes on the UI isolate for output that gets
+  /// thrown away.
   String wrapPII(String content) {
-    return isDebugging ? content : sanitizeLogMessage(content);
+    if (isDebugging) return content;
+    return sanitizeLogMessage(LogEntry.truncateLogString(content));
   }
 
   String wrapPIIUri(Uri? content) {
@@ -148,9 +186,91 @@ Future<bool> _canAppSeeConsoleLogs() async {
   };
 }
 
-typedef _BufferLogEntry = ({LogRecord record, SessionIdentity? identity});
+/// A log record reduced to the plain values the upload pipeline needs.
+///
+/// The error and stack trace are stringified here, as each record arrives,
+/// rather than for a whole batch at once on the way out. A large error costs
+/// ~20ms to `toString()`, and doing up to [_uploadBatchSize] of them in a
+/// single pass blocked the UI thread every 5 seconds — worst exactly when a
+/// session is erroring and the buffer is full of them. Spreading the same work
+/// one record at a time also lets the buffer hold plain strings instead of
+/// pinning whatever the error objects reference.
+typedef _BufferLogEntry = ({
+  int levelValue,
+  String message,
+  String loggerName,
+  int timeMs,
+  int sequenceNumber,
+  String? errorStr,
+  String? stackTraceStr,
+  Map<String, Object?>? metadata,
+  String? eventType,
+  SessionIdentity? identity,
+  int cost,
+});
 
-List<_BufferLogEntry> _buffer = [];
+_BufferLogEntry _toBufferEntry(LogRecord record) {
+  final level = record.level;
+  final errorStr = record.error?.toString();
+  final stackTraceStr = record.stackTrace != null
+      ? LogEntry.formatStackTrace(stackTrace: record.stackTrace, maxFrames: 20)
+      : null;
+  return (
+    levelValue: level.value,
+    message: record.message,
+    loggerName: record.loggerName,
+    timeMs: record.time.millisecondsSinceEpoch,
+    sequenceNumber: record.sequenceNumber,
+    errorStr: errorStr,
+    stackTraceStr: stackTraceStr,
+    metadata: level is LevelWithEvent ? level.metadata : null,
+    eventType: level is LevelWithEvent ? level.eventType.name : null,
+    identity: SessionIdentity.latest,
+    // String.length is a stored field, so this is O(1) — never call toString()
+    // here, only measure strings that were built above.
+    cost: record.message.length + (errorStr?.length ?? 0) + (stackTraceStr?.length ?? 0),
+  );
+}
+
+/// Hard cap on buffered records, guarding against a flood of small logs.
+const _bufferMaxEntries = 2000;
+
+/// Hard cap on buffered content, guarding against a handful of huge ones.
+///
+/// Counting records alone could not bound memory: the buffer holds messages
+/// verbatim (verbose records are deliberately never truncated), so a provider
+/// dumping a 500KB payload per call would reach gigabytes long before the
+/// record count came anywhere near [_bufferMaxEntries]. Measured in UTF-16 code
+/// units, so the byte footprint is roughly twice this.
+const _bufferMaxChars = 8 * 1024 * 1024;
+
+/// Records uploaded per cycle; the rest stay buffered for the next one.
+const _uploadBatchSize = 500;
+
+final ListQueue<_BufferLogEntry> _buffer = ListQueue<_BufferLogEntry>();
+int _bufferedChars = 0;
+
+void _addToBuffer(_BufferLogEntry entry) {
+  _buffer.addLast(entry);
+  _bufferedChars += entry.cost;
+  // ListQueue.removeFirst is O(1); a List would make this eviction its own
+  // source of jank once the buffer is full.
+  while (_buffer.isNotEmpty && (_buffer.length > _bufferMaxEntries || _bufferedChars > _bufferMaxChars)) {
+    _bufferedChars -= _buffer.removeFirst().cost;
+  }
+}
+
+@visibleForTesting
+int get debugBufferedLogCount => _buffer.length;
+
+@visibleForTesting
+int get debugBufferedLogChars => _bufferedChars;
+
+@visibleForTesting
+void debugClearLogBuffer() {
+  _buffer.clear();
+  _bufferedChars = 0;
+}
 
 void _onLoggingLogRecord(LogRecord record) async {
   try {
@@ -174,12 +294,7 @@ void _onLoggingLogRecord(LogRecord record) async {
         return;
       }
     }
-    _buffer.add((record: record, identity: SessionIdentity.latest));
-
-    // Trim buffer to prevent unbounded memory growth if uploads fail or back up
-    if (_buffer.length > 2000) {
-      _buffer.removeRange(0, _buffer.length - 2000);
-    }
+    _addToBuffer(_toBufferEntry(record));
   } catch (e, s) {
     debugPrint(e.toString());
     debugPrintStack(stackTrace: s);
@@ -228,6 +343,74 @@ Timer? diagnosticLogUploadTimer;
 // global private variable to keep the http connection alive
 final _loggingService = DiagnosticLogging();
 
+/// Runs [_processLogsInBackground] on a long-lived worker isolate.
+///
+/// IMPORTANT: nothing reachable from here may log through a [Logger]. The
+/// worker forwards every record it emits back to the root isolate, where it is
+/// re-logged — which would put it straight back into the buffer this code is
+/// draining, and each upload would then produce the logs for the next one. Use
+/// [debugPrintThrottled] instead, as [_processLogsInBackground] does.
+class _LogProcessingRunnable extends Runnable<Map<String, dynamic>, List<LogEntry>> {
+  const _LogProcessingRunnable();
+
+  @override
+  Future<List<LogEntry>> call(
+    Map<String, dynamic> input, {
+    required String debugLabel,
+    required ReceivePort receivePort,
+    required SendPort sendPort,
+  }) async {
+    return _processLogsInBackground(input);
+  }
+}
+
+Future<BackgroundWorker<Map<String, dynamic>, List<LogEntry>>>? _logProcessingWorkerFuture;
+
+/// How many times a log-processing worker isolate has been spawned.
+///
+/// One spawn should serve the whole process. A climbing count means the worker
+/// keeps dying and being replaced, which is the cost `compute()` used to pay on
+/// every single batch.
+@visibleForTesting
+int debugLogProcessingWorkerSpawnCount = 0;
+
+/// How many batches were processed on the root isolate because the worker was
+/// unavailable. In production this must stay at 0 — every increment is a batch
+/// whose truncation, redaction and json work ran on the UI thread.
+@visibleForTesting
+int debugLogProcessingFallbackCount = 0;
+
+Future<BackgroundWorker<Map<String, dynamic>, List<LogEntry>>> _spawnLogProcessingWorker() async {
+  final worker = await const WorkerManager(_LogProcessingRunnable())
+      .createWorker(debugLabel: 'ReclaimDiagnosticLogProcessor');
+  debugLogProcessingWorkerSpawnCount++;
+  return worker;
+}
+
+/// Processes a batch off the root isolate.
+///
+/// Uses one worker isolate for the lifetime of the process. `compute()` used to
+/// do this, but it spawns and tears down a fresh isolate on every call — every
+/// 5 seconds, for as long as the app is alive.
+Future<List<LogEntry>> _processLogsOffRootIsolate(Map<String, dynamic> payload) async {
+  try {
+    final worker = await (_logProcessingWorkerFuture ??= _spawnLogProcessingWorker());
+    return await worker.executeInBackground(payload, timeout: _diagnosticLogProcessingTimeout);
+  } catch (e, s) {
+    // A worker needs a root isolate token, which is absent under flutter test
+    // and can fail on a constrained device. Falling back keeps diagnostics
+    // working; it costs main-isolate time, so drop the handle and retry the
+    // spawn on the next cycle rather than staying degraded forever.
+    _logProcessingWorkerFuture = null;
+    debugLogProcessingFallbackCount++;
+    debugPrintThrottled('Diagnostic log worker unavailable, processing inline: $e');
+    debugPrintStack(stackTrace: s);
+    return _processLogsInBackground(payload);
+  }
+}
+
+const _diagnosticLogProcessingTimeout = Duration(seconds: 30);
+
 List<LogEntry> _processLogsInBackground(Map<String, dynamic> params) {
   final List<dynamic> rawLogs = params['logs'];
   final Map<String, dynamic> fallbackJson = params['fallbackIdentity'];
@@ -251,29 +434,27 @@ List<LogEntry> _processLogsInBackground(Map<String, dynamic> params) {
       }
 
       final int safeLength = 2000;
-      final message = LogEntry.truncateLogString(
-        raw['message'] as String,
-        skip:
-            raw['eventType'] == LogEventType.CLAIM_CREATION_STARTED.name ||
-            raw['eventType'] == LogEventType.CLAIM_CREATION_STARTED,
-        maxLength: safeLength,
-      );
+      final int levelValue = raw['levelValue'] as int;
+      // Verbose records only exist in troubleshooting mode, so they are kept
+      // whole and unredacted. See [LogEntry.isVerboseLevelValue].
+      final isVerbose = LogEntry.isVerboseLevelValue(levelValue);
+
+      final message = LogEntry.truncateLogString(raw['message'] as String, skip: isVerbose, maxLength: safeLength);
       final logLineBuffer = StringBuffer(message);
 
       final errorStr = raw['errorStr'] as String?;
       if (errorStr != null) {
         logLineBuffer.write('\n');
-        logLineBuffer.writeln(LogEntry.truncateLogString(errorStr, maxLength: safeLength));
+        logLineBuffer.writeln(LogEntry.truncateLogString(errorStr, skip: isVerbose, maxLength: safeLength));
         final stackTraceStr = raw['stackTraceStr'] as String?;
         if (stackTraceStr != null) {
           logLineBuffer.write('\n');
-          logLineBuffer.writeln(LogEntry.truncateLogString(stackTraceStr, maxLength: safeLength));
+          logLineBuffer.writeln(LogEntry.truncateLogString(stackTraceStr, skip: isVerbose, maxLength: safeLength));
         }
       }
 
-      final int levelValue = raw['levelValue'] as int;
       final messageToSanitize = logLineBuffer.toString();
-      final logLine = levelValue > Level.FINE.value ? sanitizeLogMessage(messageToSanitize) : messageToSanitize;
+      final logLine = isVerbose ? messageToSanitize : sanitizeLogMessage(messageToSanitize);
 
       LogEventType? eventType;
       final eventTypeStr = raw['eventType'] as String?;
@@ -321,35 +502,31 @@ Future<void> uploadDiagnosticLogs({SessionIdentity? sessionIdentityFallack}) asy
     return;
   }
 
-  final logs = _buffer;
-  _buffer = [];
-
-  // Limit oversized payloads — defer excess entries to next upload cycle
-  // Uses a safe chunk limit to avoid exponential UTF-8 JSON encoding overhead
-  try {
-    while (logs.length > 500) {
-      final e = logs.removeLast();
-      _buffer.add(e);
-    }
-  } catch (e, s) {
-    logging.severe('Failed to constrain payload bounds', e, s);
+  // Take the oldest entries and leave the rest buffered for the next cycle,
+  // bounding the payload so a large batch cannot stall the json encoding. The
+  // deferred entries keep their order — the previous version popped the newest
+  // off the end and pushed them back, which reversed them.
+  final logs = <_BufferLogEntry>[];
+  while (logs.length < _uploadBatchSize && _buffer.isNotEmpty) {
+    final entry = _buffer.removeFirst();
+    _bufferedChars -= entry.cost;
+    logs.add(entry);
   }
 
   try {
-    // Dump unstructured dictionaries for Thread passage isolating the Memory Heap
+    // Plain values only — the expensive stringification already happened in
+    // [_toBufferEntry], one record at a time, as each was logged.
     final rawLogs = logs.map((e) {
       return {
-        'levelValue': e.record.level.value,
-        'message': e.record.message,
-        'loggerName': e.record.loggerName,
-        'timeMs': e.record.time.millisecondsSinceEpoch,
-        'sequenceNumber': e.record.sequenceNumber,
-        'errorStr': e.record.error?.toString(),
-        'stackTraceStr': e.record.stackTrace != null
-            ? LogEntry.formatStackTrace(stackTrace: e.record.stackTrace, maxFrames: 20)
-            : null,
-        'metadata': e.record.level is LevelWithEvent ? (e.record.level as LevelWithEvent).metadata : null,
-        'eventType': e.record.level is LevelWithEvent ? (e.record.level as LevelWithEvent).eventType.name : null,
+        'levelValue': e.levelValue,
+        'message': e.message,
+        'loggerName': e.loggerName,
+        'timeMs': e.timeMs,
+        'sequenceNumber': e.sequenceNumber,
+        'errorStr': e.errorStr,
+        'stackTraceStr': e.stackTraceStr,
+        'metadata': e.metadata,
+        'eventType': e.eventType,
         'identity': e.identity?.toJson(),
       };
     }).toList();
@@ -358,8 +535,11 @@ Future<void> uploadDiagnosticLogs({SessionIdentity? sessionIdentityFallack}) asy
     assert((payload['logs'] as List).isNotEmpty, 'Logs must not be empty, cannot send 0 logs');
 
     // Process heavy strings and array mappings on background Isolate! CPU stays idle here.
-    final entries = await compute(_processLogsInBackground, payload);
-    _loggingService.sendLogs(entries);
+    final entries = await _processLogsOffRootIsolate(payload);
+    // Awaited so batches never overlap. ReclaimHttpClient retries up to 6 times
+    // with backoff (~10s), which outlives the 5s upload interval — firing and
+    // forgetting here let batches pile up in memory on a flaky network.
+    await _loggingService.sendLogs(entries);
   } catch (e, s) {
     logging.severe('Failed to compute background logs', e, s);
   }
@@ -388,15 +568,16 @@ void _onLogsToConsole(LogRecord record) {
 
   final label = '$formattedTime ${record.level.name} ${record.loggerName} (${record.sequenceNumber})';
 
-  final message = record.message;
-  final level = record.level;
-  debugPrintThrottled(
-    '$label ${LogEntry.truncateLogString(message, skip: level is LevelWithEvent && level.eventType == LogEventType.CLAIM_CREATION_STARTED)}'
-        .trim(),
-  );
+  final isVerbose = LogEntry.isVerboseLevel(record.level);
+  String forConsole(String value) {
+    final truncated = LogEntry.truncateLogString(value, skip: isVerbose);
+    return isVerbose ? truncated : sanitizeLogMessage(truncated);
+  }
+
+  debugPrintThrottled('$label ${forConsole(record.message)}'.trim());
   final error = record.error;
   if (error != null) {
-    debugPrintThrottled('$label [Error] ${LogEntry.truncateLogString(error.toString())}');
+    debugPrintThrottled('$label [Error] ${forConsole(error.toString())}');
   }
   if (record.level >= Level.WARNING) {
     debugPrintThrottled(label);

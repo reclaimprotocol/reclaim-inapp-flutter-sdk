@@ -45,4 +45,3 @@ sealed class ReclaimUrls {
 }
 
 final templateParamRegex = RegExp(r'{{(.*?)}}');
-final regexTemplateParamRegex = RegExp(r'\?<(.*?)>');

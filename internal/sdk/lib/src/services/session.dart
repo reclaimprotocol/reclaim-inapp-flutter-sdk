@@ -17,6 +17,28 @@ import 'logging.dart';
 export '../data/session_init.dart';
 
 final _sessionHttpClient = buildDio();
+final _builderSessionIds = <String>{};
+
+/// Prevents an `api=2` Builder session from reaching legacy session APIs.
+///
+/// Builder registers the session after its authenticated bootstrap succeeds
+/// and unregisters it only once the bridge has durably stored a terminal
+/// result. Keeping the guard here protects every existing legacy lifecycle,
+/// log, and error-callback call site without changing legacy behavior.
+void registerBuilderSession(String sessionId) {
+  if (sessionId.isNotEmpty) _builderSessionIds.add(sessionId);
+}
+
+/// Marks a Builder session as complete after its terminal result is stored.
+void unregisterBuilderSession(String sessionId) {
+  _builderSessionIds.remove(sessionId);
+}
+
+/// Every Builder session id currently registered.
+Set<String> registeredBuilderSessionIds() => {..._builderSessionIds};
+
+/// Whether [sessionId] must use only direct Builder API transports.
+bool isBuilderSession(String sessionId) => _builderSessionIds.contains(sessionId);
 
 @Deprecated('Prefer using LogEventType')
 enum SessionStatus {
@@ -420,6 +442,7 @@ class _SessionUpdateHandlerImpl extends _DefaultSessionUpdateHandler {
 
   @override
   Future<void> updateSession(String sessionId, SessionStatus status, {Map<String, dynamic>? metadata}) async {
+    if (isBuilderSession(sessionId)) return;
     logging.event(LevelWithEvent(Level.INFO, status.toLogEventType(), metadata: metadata), '');
 
     final updateSession = ReclaimOverrides.session?.updateSession;
@@ -445,6 +468,7 @@ class _SessionUpdateHandlerImpl extends _DefaultSessionUpdateHandler {
     required LogEventType logType,
     Map<String, dynamic>? metadata,
   }) async {
+    if (isBuilderSession(sessionId)) return;
     logging.event(LevelWithEvent(Level.INFO, logType, metadata: metadata), '');
 
     final logRecord = ReclaimOverrides.session?.logRecord;
@@ -462,7 +486,18 @@ class _SessionUpdateHandlerImpl extends _DefaultSessionUpdateHandler {
   }
 
   @override
+  Future<void> sendErrorCallback({
+    required String sessionId,
+    required Map<String, dynamic> error,
+    String? callbackUrl,
+  }) {
+    if (isBuilderSession(sessionId)) return Future.value();
+    return super.sendErrorCallback(sessionId: sessionId, error: error, callbackUrl: callbackUrl);
+  }
+
+  @override
   Future<AttestorAuthenticationRequest?> requestAttestorAuth(SessionAttestorAuthRequest sessionAttestorAuthRequest) {
+    if (isBuilderSession(sessionAttestorAuthRequest.sessionId)) return Future.value();
     final requestAttestorAuth = ReclaimOverrides.session?.requestAttestorAuth;
     if (requestAttestorAuth != null) {
       return requestAttestorAuth(sessionAttestorAuthRequest);

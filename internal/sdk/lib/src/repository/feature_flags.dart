@@ -13,6 +13,11 @@ import '../utils/restoration_identifier.dart';
 
 typedef FeatureFlagSelector<T> = T? Function(ReclaimFeatureFlagData data);
 
+/// A feature flag and the fallback used when no source supplies a value.
+///
+/// Each `valueIfNull` mirrors what the feature-flag backend serves, so legacy
+/// sessions behave the same when the fetch fails or omits a key, and Builder
+/// sessions behave the same when their runtime config does not set one.
 class FeatureFlag<T> {
   final String key;
   final bool canFetchFromRemote;
@@ -66,7 +71,7 @@ class FeatureFlag<T> {
   static final idleTimeThresholdForManualVerificationTrigger = FeatureFlag<int>(
     key: 'idleTimeThresholdForManualVerificationTrigger',
     canFetchFromRemote: true,
-    valueIfNull: 2,
+    valueIfNull: 6,
     selector: (data) => data.idleTimeThresholdForManualVerificationTrigger,
   );
 
@@ -80,7 +85,7 @@ class FeatureFlag<T> {
   static final manualReviewMessage = FeatureFlag<String?>(
     key: 'manualReviewMessage',
     canFetchFromRemote: true,
-    valueIfNull: null,
+    valueIfNull: '{ "message": "Tap Share to send data for manual review", "submitLabel": "Share", "canSubmit": true, "rule": "TIMEOUT" }',
     selector: (data) => data.manualReviewMessage,
   );
 
@@ -108,7 +113,7 @@ class FeatureFlag<T> {
   static final interceptionOptions = FeatureFlag<String>(
     key: 'interceptionOptions',
     canFetchFromRemote: true,
-    valueIfNull: '{}',
+    valueIfNull: '{"disableFormIntercept":true,"delayFormSubmitForFetch":false,"interceptionMethod":"PROXY"}',
     selector: (data) => data.interceptorOptions,
   );
 
@@ -122,7 +127,7 @@ class FeatureFlag<T> {
   static final sessionNoActivityTimeoutDurationInMins = FeatureFlag<int>(
     key: 'sessionNoActivityTimeoutDurationInMins',
     canFetchFromRemote: true,
-    valueIfNull: 3,
+    valueIfNull: 20,
     selector: (data) => data.sessionNoActivityTimeoutDurationInMins,
   );
 
@@ -154,24 +159,29 @@ class FeatureFlag<T> {
     selector: (data) => data.screenshotCaptureIntervalSeconds,
   );
 
+  /// Only `teeAttestorUrl` and `routerUrl` are read (see
+  /// `ZkOperatorManager.getTeeUrls`); each falls back to its `ReclaimUrls`
+  /// default. `teekUrl` and `teetUrl` are unused leftovers of the old TEE-K/T
+  /// setup, kept so this fallback matches what the backend serves.
   static final teeUrls = FeatureFlag<String>(
     key: 'teeUrlsv3',
     canFetchFromRemote: true,
-    valueIfNull: '{}',
+    valueIfNull: '{"teekUrl":"wss://tk.reclaimprotocol.org/ws","teetUrl":"wss://tt.reclaimprotocol.org/ws","teeAttestorUrl":"wss://attestor.reclaimprotocol.org:444/ws"}',
     selector: (data) => data.teeUrls,
   );
 
   static final privacyPolicyUrl = FeatureFlag<String>(
     key: 'privacyPolicyUrl',
     canFetchFromRemote: true,
-    valueIfNull: ReclaimUrls.PRIVACY_POLICY_URL,
+    valueIfNull: 'https://reclaimprotocol.notion.site/Privacy-Policy-Reclaim-Protocol-115275b816cb80ab94b8ca8616673658',
     selector: (data) => data.privacyPolicyUrl,
   );
 
   static final termsOfServiceUrl = FeatureFlag<String>(
     key: 'termsOfServiceUrl',
     canFetchFromRemote: true,
-    valueIfNull: ReclaimUrls.TERMS_OF_SERVICE_URL,
+    valueIfNull:
+        'https://reclaimprotocol.notion.site/Terms-of-Service-Reclaim-Protocol-13c275b816cb80b1a5ade76c6f2532dd',
     selector: (data) => data.termsOfServiceUrl,
   );
 
@@ -223,6 +233,39 @@ class FeatureFlagRepository {
 
   static final _preferredFlagsCache = <SessionIdentity, Map<String, dynamic>>{};
   static var _preferredSessionIndependentFlagsCache = <String, dynamic>{};
+  static final _builderRuntimeFlags = <String, Map<String, dynamic>>{};
+  static final _builderProviderFlags = <String, Map<String, Map<String, dynamic>>>{};
+
+  /// Uses Builder-evaluated feature flags for [sessionId].
+  ///
+  /// Registering an empty map is intentional: Builder mode must not fall back
+  /// to the legacy feature-flag API when no Builder flag is configured.
+  ///
+  /// [providerValues] holds per-provider differences keyed by provider id.
+  /// A rule scoped to a provider lands there rather than in [values], so the
+  /// session's other providers keep the session-wide answer — matching the
+  /// legacy service, which is called once per provider and answers per
+  /// provider.
+  void registerBuilderRuntimeConfig(
+    String sessionId,
+    Map<String, dynamic> values, {
+    Map<String, dynamic> providerValues = const {},
+  }) {
+    _builderRuntimeFlags[sessionId] = Map.unmodifiable(values);
+    _builderProviderFlags[sessionId] = Map.unmodifiable({
+      for (final entry in providerValues.entries)
+        if (entry.value case final Map<String, dynamic> flags) entry.key: Map<String, dynamic>.unmodifiable(flags),
+    });
+  }
+
+  /// Removes Builder runtime flags after a session or test is complete.
+  void clearBuilderRuntimeConfig(String sessionId) {
+    _builderRuntimeFlags.remove(sessionId);
+    _builderProviderFlags.remove(sessionId);
+  }
+
+  @visibleForTesting
+  bool hasBuilderRuntimeConfig(String sessionId) => _builderRuntimeFlags.containsKey(sessionId);
 
   Future<void> _onUpdated(
     SessionIdentity identity,
@@ -337,6 +380,19 @@ class FeatureFlagRepository {
   Future<T> getFeatureFlag<T>(SessionIdentity identity, FeatureFlag<T> featureFlag) async {
     final override = getOverridenValue(featureFlag);
     if (override != null) return override;
+
+    final builderFlags = _builderRuntimeFlags[identity.sessionId];
+    if (featureFlag.canFetchFromRemote && builderFlags != null) {
+      // The provider being verified wins over the session-wide answer, so a
+      // rule aimed at one provider does not govern another's turn.
+      final providerFlags = _builderProviderFlags[identity.sessionId]?[identity.providerId];
+      final value = _valueOrNull(
+        providerFlags != null && providerFlags.containsKey(featureFlag.key)
+            ? providerFlags[featureFlag.key]
+            : builderFlags[featureFlag.key],
+      );
+      return value is T ? value : featureFlag._valueIfNull;
+    }
 
     try {
       if (featureFlag.isSessionIndependent) {

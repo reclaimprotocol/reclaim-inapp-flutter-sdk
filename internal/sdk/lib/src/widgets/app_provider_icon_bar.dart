@@ -91,6 +91,14 @@ class AppProviderIconsBar extends StatelessWidget {
             placeholder: placeholder,
             fit: options.fit,
           ),
+          // `appName` is null until app info loads; after that, a missing logo
+          // gets a visible placeholder instead of an empty slot.
+          null when appName != null => AppIconPlaceholder(
+            key: const ValueKey('app-icon.placeholder'),
+            appName: appName!,
+            size: logoSize,
+            borderRadius: borderRadius,
+          ),
           null => placeholder,
         },
       ),

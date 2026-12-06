@@ -2,6 +2,26 @@ part of 'api.dart';
 
 final _logger = Logger('reclaim_flutter_sdk.reclaim_verifier_module.api');
 
+/// Builder URL used when the host never configures Builder transport.
+///
+/// The SDK's production Builder origin, also used by the portal and verifier app. Explicit
+/// configuration through `setBuilderModeOverrides` replaces it; `clearAllOverrides` restores it.
+const defaultBuilderBaseUrl = ReclaimBuilderVerificationOverride.defaultBaseUrl;
+
+ReclaimApiVerificationResponse _builderModeFailure(Object error, StackTrace stackTrace, String sessionId) {
+  return ReclaimApiVerificationResponse(
+    sessionId: sessionId,
+    didSubmitManualVerification: false,
+    proofs: const [],
+    exception: ReclaimApiVerificationException(
+      message:
+          'Builder verification failed. Configure the registered Verification Client bridge and x-reclaim-vc-id. Caused by: $error',
+      stackTraceAsString: stackTrace.toString(),
+      type: ReclaimApiVerificationExceptionType.verificationCancelled,
+    ),
+  );
+}
+
 extension ClaimCreationTypeExtension on ClaimCreationTypeApi {
   ClaimCreationType get toClaimCreationType {
     return switch (this) {
@@ -26,8 +46,7 @@ void _precacheFonts() async {
 }
 
 void _setReclaimEnv() {
-  ReclaimEnv.CAPABILITY_ACCESS_TOKEN_VERIFICATION_KEY =
-      'eyJraWQiOiI4NjgyNGJkMS04ZDU4LTQ5YWQtODVlMC03YzYxYWUyYTNjM2IiLCJrZXlfb3BzIjpbInZlcmlmeSJdLCJleHQiOnRydWUsImt0eSI6IkVDIiwieCI6Il80ekg2MFNJNEkyYXBuVlYzeUFTLWxQYWpwbzRHeTRmYV9NOFJYMGVaR0UiLCJ5IjoiSk5lWExnZ0JDdm9QZ1lYYTZxRGhCWHN6OGc1MkpHSDZPSHUyUmtpLXp5USIsImNydiI6IlAtMjU2In0';
+  ReclaimEnv.CAPABILITY_ACCESS_TOKEN_VERIFICATION_KEY = 'eyJraWQiOiI4NjgyNGJkMS04ZDU4LTQ5YWQtODVlMC03YzYxYWUyYTNjM2IiLCJrZXlfb3BzIjpbInZlcmlmeSJdLCJleHQiOnRydWUsImt0eSI6IkVDIiwieCI6Il80ekg2MFNJNEkyYXBuVlYzeUFTLWxQYWpwbzRHeTRmYV9NOFJYMGVaR0UiLCJ5IjoiSk5lWExnZ0JDdm9QZ1lYYTZxRGhCWHN6OGc1MkpHSDZPSHUyUmtpLXp5USIsImNydiI6IlAtMjU2In0';
   ReclaimEnv.IS_VERIFIER_INAPP_MODULE = true;
 }
 
@@ -57,6 +76,30 @@ class _ReclaimModuleExternalApiImpl implements ReclaimModuleExternalApi {
     return _hostVerificationApi;
   }
 
+  /// Explicitly configured Builder client, or null to use [_defaultBuilderClient].
+  BuilderVerificationClient? _builderClient;
+
+  // Uses the SDK's default Verification Client ID
+  // (`ReclaimBuilderVerificationOverride.inAppSdkVerificationClientId`).
+  late final _defaultBuilderClient = BuilderVerificationClient.fromOverride(const ReclaimBuilderVerificationOverride());
+
+  @override
+  BuilderVerificationClient get builderClient => _builderClient ?? _defaultBuilderClient;
+
+  @override
+  Future<void> setBuilderModeOverrides(ClientBuilderModeOverrides overrides) async {
+    assertNotDisposed();
+    final override = ReclaimBuilderVerificationOverride(
+      baseUrl: overrides.baseUrl,
+      verificationClientId: overrides.verificationClientId,
+    );
+    // Constructing the generated bridge wrapper validates the URL now instead
+    // of failing only after the claimant opens an `api=2` link.
+    final client = BuilderVerificationClient.fromOverride(override);
+    ReclaimOverride.set(override);
+    _builderClient = client;
+  }
+
   StreamSubscription<SessionIdentity?>? _sessionIdentityUpdateListener;
 
   @override
@@ -74,6 +117,7 @@ class _ReclaimModuleExternalApiImpl implements ReclaimModuleExternalApi {
 
   @override
   Future<void> clearAllOverrides() async {
+    _builderClient = null;
     return ReclaimOverride.clearAll();
   }
 
@@ -354,11 +398,25 @@ class _ReclaimModuleExternalApiImpl implements ReclaimModuleExternalApi {
     }
   }
 
-  late BuildContext? _verificationContext;
+  /// How long a verification waits for [setVerificationContext].
+  ///
+  /// The host can call `startVerification` as soon as the engine starts, before
+  /// it shows the Flutter UI (for example, while Android's `ReclaimActivity`
+  /// is still attaching its view). The context is only set once that UI builds
+  /// its first frame, so verifications wait for it instead of failing.
+  static const _verificationContextTimeout = Duration(seconds: 30);
+
+  BuildContext? _verificationContext;
+  Completer<BuildContext>? _verificationContextCompleter;
 
   @override
   void setVerificationContext(BuildContext context) {
     _verificationContext = context;
+    final completer = _verificationContextCompleter;
+    if (completer != null && !completer.isCompleted && context.mounted) {
+      _verificationContextCompleter = null;
+      completer.complete(context);
+    }
   }
 
   @override
@@ -403,6 +461,23 @@ class _ReclaimModuleExternalApiImpl implements ReclaimModuleExternalApi {
   @override
   Future<ReclaimApiVerificationResponse> startVerificationFromJson(Map<dynamic, dynamic> template) {
     try {
+      final api = template['api']?.toString();
+      if (api == '2') {
+        final sessionId = template['sessionId']?.toString() ?? '';
+        return _startBuilderVerification(
+          ReclaimVerificationLink.fromUri(
+            Uri(
+              scheme: 'https',
+              host: 'builder.invalid',
+              queryParameters: {
+                'api': '2',
+                'sessionId': sessionId,
+                if (template['diag']?.toString() == '1') 'diag': '1',
+              },
+            ),
+          ),
+        );
+      }
       final debugMessage = 'Starting verification with json: ${json.encode(template)}';
       if (kDebugMode) {
         debugPrint(debugMessage);
@@ -453,6 +528,10 @@ class _ReclaimModuleExternalApiImpl implements ReclaimModuleExternalApi {
   @override
   Future<ReclaimApiVerificationResponse> startVerificationFromUrl(String url) async {
     try {
+      final link = ReclaimVerificationLink.fromUri(Uri.parse(url));
+      if (link.isBuilder) {
+        return await _startBuilderVerification(link);
+      }
       final request = await ClientSdkVerificationRequest.fromUrl(url);
       final debugMessage = 'Starting verification with url: $url';
       if (kDebugMode) {
@@ -476,6 +555,238 @@ class _ReclaimModuleExternalApiImpl implements ReclaimModuleExternalApi {
         ),
       );
     }
+  }
+
+  Future<ReclaimApiVerificationResponse> _startBuilderVerification(ReclaimVerificationLink link) async {
+    final sessionId = link.sessionId;
+    if (sessionId == null || sessionId.isEmpty) {
+      return _builderModeFailure(
+        const FormatException('Builder verification URL must include sessionId'),
+        StackTrace.current,
+        'unknown',
+      );
+    }
+    final client = builderClient;
+    // A new session id replaces everything earlier: the open verification is
+    // cancelled and every previous session's state is dropped. The same
+    // session already running is refused instead of restarted.
+    final run = await BuilderVerificationRuns.begin(
+      sessionId,
+      cancelPending: () async {
+        final context = await _waitForVerificationContext();
+        if (context.mounted) await ReclaimVerification.of(context).cancelPendingVerifications();
+      },
+    );
+    if (run == null) {
+      return _builderModeFailure(
+        const ReclaimVerificationCancelledException('This verification session is already running'),
+        StackTrace.current,
+        sessionId,
+      );
+    }
+    BuilderVerificationSession? session;
+    var terminalResultStored = false;
+    var executionStarted = false;
+    try {
+      if (run.superseded) {
+        throw const ReclaimVerificationCancelledException('Verification replaced by a newer session');
+      }
+      final claimantClientId = await DiagnosticLogging.getDeviceLoggingId();
+      final context = await _waitForVerificationContext();
+      if (!context.mounted) {
+        throw const ReclaimVerificationCancelledException('Verification context was disposed');
+      }
+      final claimantDetails = await collectBuilderClaimantDetails(
+        claimantId: claimantClientId,
+        clientKind: 'reclaim_inapp_add_to_app_module',
+        context: context,
+      );
+      session = await BuilderVerificationSession.load(
+        client: client,
+        sessionId: sessionId,
+        claimantClientId: claimantClientId,
+        claimantDetails: claimantDetails,
+        diagnosticMode: link.diagnosticMode,
+      );
+      session.beginExecution();
+      executionStarted = true;
+      final recipes = [
+        for (var index = 0; index < session.recipes.length; index++)
+          BuilderRecipeAdapter.toHttpProvider(
+            session.recipes[index],
+            index: index,
+            templateParameters: session.templateParameters(recipe: session.recipes[index]),
+          ),
+      ];
+      if (!context.mounted) {
+        throw const ReclaimVerificationCancelledException('Verification context was disposed');
+      }
+      final reclaim = ReclaimVerification.of(context);
+      await reclaim.requestBuilderConsent(session);
+      final results = <Map<String, dynamic>>[];
+      final proofs = <CreateClaimOutput>[];
+
+      for (var index = 0; index < recipes.length; index++) {
+        final provider = recipes[index];
+        final recipe = session.recipes[index];
+        final parameters = session.templateParameters(recipe: recipe);
+        final providerId = provider.name;
+        if (providerId == null || providerId.isEmpty) {
+          throw const FormatException('Builder recipe providerId is missing');
+        }
+        final resolvedVersion = recipe['resolvedVersion']?.toString() ?? '';
+        final eventData = <String, dynamic>{
+          'providerId': providerId,
+          'resolvedVersion': resolvedVersion,
+          'ordinal': index,
+        };
+        await session.reportCanonicalEventBestEffort(
+          BuilderVerificationEvent.verificationProviderStarted,
+          eventData: eventData,
+        );
+        for (var requestOrdinal = 0; requestOrdinal < provider.requestData.length; requestOrdinal++) {
+          await session.reportCanonicalEventBestEffort(
+            BuilderVerificationEvent.requestClaimCreated,
+            eventData: <String, dynamic>{...eventData, 'requestOrdinal': requestOrdinal, 'attempt': 1},
+          );
+        }
+        final request = ReclaimVerificationRequest(
+          applicationId: session.applicationId,
+          // Preserve the exact Builder context, including attestationNonceData,
+          // in the legacy claimData.context field.
+          contextString: session.contextString,
+          providerId: providerId,
+          parameters: parameters,
+          sessionProvider: () => ReclaimSessionInformation(
+            sessionId: session!.sessionId,
+            // The bridge authorizes the attestor request. These sentinel values
+            // only satisfy legacy engine invariants; they are never sent to the
+            // legacy session backend in Builder mode.
+            signature: 'builder',
+            timestamp: 'builder',
+            version: ProviderVersionExact(resolvedVersion),
+          ),
+          builderExecution: BuilderVerificationExecution(
+            provider: provider,
+            appInfo: session.appInfo,
+            diagnosticMode: link.diagnosticMode,
+            reportEvent: (event, eventData) async {
+              final parsed = BuilderVerificationEvent.fromJson(event);
+              if (parsed == null || parsed == BuilderVerificationEvent.unknownDefaultOpenApi) return;
+              await session!.reportCanonicalEventBestEffort(
+                parsed,
+                eventData: <String, dynamic>{
+                  ...eventData ?? const <String, dynamic>{},
+                  'providerId': providerId,
+                  'resolvedVersion': resolvedVersion,
+                  'ordinal': index,
+                },
+              );
+            },
+            attestorAuthenticationRequest: () async {
+              return client.getAttestorAuthentication(session!.sessionId);
+            },
+          ),
+        );
+        late final ReclaimVerificationResult response;
+        try {
+          response = await reclaim.startVerification(
+            request: request,
+            options: _reclaimVerificationOptions.copyWith(canAutoSubmit: true),
+          );
+        } catch (error) {
+          await session.reportCanonicalEventBestEffort(
+            BuilderVerificationEvent.requestClaimFailed,
+            eventData: <String, dynamic>{...eventData, 'attempt': 1, ...builderFailureEventData(error)},
+          );
+          rethrow;
+        }
+        proofs.addAll(response.proofs);
+        for (var claimIndex = 0; claimIndex < response.proofs.length; claimIndex++) {
+          final providerRequest = response.proofs[claimIndex].providerRequest;
+          final claimEventData = <String, dynamic>{
+            ...eventData,
+            'requestOrdinal': claimIndex,
+            'attempt': 1,
+            if (providerRequest?.requestHash != null) 'requestId': providerRequest!.requestHash,
+          };
+          await session.reportCanonicalEventBestEffort(
+            BuilderVerificationEvent.requestClaimCompleted,
+            eventData: claimEventData,
+          );
+        }
+        await session.reportCanonicalEventBestEffort(
+          BuilderVerificationEvent.verificationProviderCompleted,
+          eventData: <String, dynamic>{
+            ...eventData,
+            'requestCount': provider.requestData.length,
+            'proofCount': response.proofs.length,
+          },
+        );
+        results.add(
+          BuilderProofResultAdapter.providerResult(
+            providerId: providerId,
+            resolvedVersion: resolvedVersion,
+            proofs: response.proofs,
+          ),
+        );
+      }
+      await session.reportCanonicalEventBestEffort(
+        BuilderVerificationEvent.verificationProofsCompleted,
+        eventData: {
+          'expectedProviderCount': recipes.length,
+          'completedProviderCount': results.length,
+          'expectedRequestCount': recipes.fold<int>(0, (count, provider) => count + provider.requestData.length),
+          'completedRequestCount': proofs.length,
+          'completedProofCount': proofs.length,
+        },
+      );
+      // `submitResultWithRetry` reports `verification_result_submitting` and
+      // `verification_result_submission_failed` itself now, with the real
+      // attempt number rather than a hardcoded 1. Reporting them here too
+      // would double every one of them.
+      try {
+        await session.submitResultWithRetry(status: 'success', results: results);
+        terminalResultStored = true;
+      } catch (error, stackTrace) {
+        return _builderModeFailure(error, stackTrace, session.sessionId);
+      }
+      return ReclaimApiVerificationResponse(
+        sessionId: session.sessionId,
+        didSubmitManualVerification: false,
+        proofs: _encodeProofs(proofs),
+        exception: null,
+      );
+    } catch (error, stackTrace) {
+      _logger.severe('Failed to load Builder verification session', error, stackTrace);
+      if (terminalResultStored || run.superseded) return _builderModeFailure(error, stackTrace, sessionId);
+      try {
+        if (session != null && isBuilderSession(session.sessionId)) {
+          await session.reportCanonicalEventBestEffort(
+            builderFailureEvent(error),
+            eventData: builderFailureEventData(error),
+          );
+        }
+        if (session != null && isBuilderSession(session.sessionId) && builderFailureHasResult(error)) {
+          await session.submitResultWithRetry(
+            status: builderFailureStatus(error),
+            results: const [],
+            problem: builderProblem(error),
+          );
+        }
+      } catch (bridgeError, bridgeStackTrace) {
+        _logger.severe('Failed to report Builder verification error', bridgeError, bridgeStackTrace);
+      }
+      return _builderModeFailure(error, stackTrace, sessionId);
+    } finally {
+      if (executionStarted) session?.endExecution();
+      // Always release the session, even when its result was not stored.
+      run.finish(session);
+    }
+  }
+
+  List<Map<String, dynamic>> _encodeProofs(Iterable<CreateClaimOutput> proofs) {
+    return (json.decode(json.encode(proofs.toList())) as List).map((proof) => proof as Map<String, dynamic>).toList();
   }
 
   void _onSessionIdentityUpdate(SessionIdentity? identity) {
@@ -540,19 +851,25 @@ class _ReclaimModuleExternalApiImpl implements ReclaimModuleExternalApi {
     }
   }
 
-  BuildContext _requireVerificationContext() {
+  /// Returns the mounted verification [BuildContext], waiting up to
+  /// [_verificationContextTimeout] for [setVerificationContext].
+  ///
+  /// Throws [ReclaimVerificationCancelledException] if no mounted context is
+  /// set in time.
+  Future<BuildContext> _waitForVerificationContext() async {
     final ctx = _verificationContext;
-    if (ctx == null) {
+    if (ctx != null && ctx.mounted) return ctx;
+    final completer = _verificationContextCompleter ??= Completer<BuildContext>();
+    try {
+      return await completer.future.timeout(_verificationContextTimeout);
+    } on TimeoutException {
+      if (identical(_verificationContextCompleter, completer)) {
+        _verificationContextCompleter = null;
+      }
       throw ReclaimVerificationCancelledException(
-        'BuildContext for verification is not set. Please call setVerificationContext before starting verification from a widget which is mounted in widget tree.',
+        'BuildContext for verification was not set within ${_verificationContextTimeout.inSeconds} seconds. Call setVerificationContext from a widget that is mounted in the widget tree.',
       );
     }
-    if (!ctx.mounted) {
-      throw ReclaimVerificationCancelledException(
-        'BuildContext for verification is not mounted. Please call setVerificationContext before starting verification from a widget which is mounted in widget tree.',
-      );
-    }
-    return ctx;
   }
 
   Future<ReclaimApiVerificationResponse> _startVerification(
@@ -560,7 +877,10 @@ class _ReclaimModuleExternalApiImpl implements ReclaimModuleExternalApi {
     String requestSessionId,
   ) async {
     try {
-      final context = _requireVerificationContext();
+      final context = await _waitForVerificationContext();
+      if (!context.mounted) {
+        throw const ReclaimVerificationCancelledException('Verification context was disposed');
+      }
       final reclaimVerification = ReclaimVerification.of(context);
 
       _logger.event(

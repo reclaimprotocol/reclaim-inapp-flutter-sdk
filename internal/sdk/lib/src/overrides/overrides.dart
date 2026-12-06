@@ -5,6 +5,7 @@ import '../logging/override.dart' show LogConsumerOverride;
 import '../services/capability/access_token.dart' show CapabilityAccessToken;
 import '../services/version.dart' show SDKUpdateRequirement;
 import '../utils/session/session_override.dart' show ReclaimSessionOverride;
+import 'builder_verification.dart' show ReclaimBuilderVerificationOverride;
 import 'override.dart';
 
 export 'package:reclaim_inapp_sdk/src/data/app_info.dart' show AppInfo;
@@ -13,9 +14,15 @@ export 'package:reclaim_inapp_sdk/src/data/providers_override.dart' show Reclaim
 export 'package:reclaim_inapp_sdk/src/logging/override.dart' show LogConsumerOverride, LogLevelChangeHandler;
 export 'package:reclaim_inapp_sdk/src/utils/session/session_override.dart' show ReclaimSessionOverride;
 
+export 'builder_verification.dart' show ReclaimBuilderVerificationOverride;
 export 'override.dart';
 
 interface class ReclaimOverrides {
+  /// Direct Builder API transport configured for `api=2` sessions.
+  static ReclaimBuilderVerificationOverride? get builderVerification {
+    return ReclaimOverride.get<ReclaimBuilderVerificationOverride>();
+  }
+
   static ReclaimFeatureFlagData? get featureFlag {
     return ReclaimOverride.get<ReclaimFeatureFlagData>();
   }

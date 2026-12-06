@@ -45,7 +45,7 @@ class ClaimCreationRequest {
   });
 
   Map<String, dynamic> get additionalClientOptions {
-    return providerData.additionalClientOptions ?? const {};
+    return {...?providerData.additionalClientOptions, ...?requestData.additionalClientOptions};
   }
 
   Map<String, dynamic> getHttpParams(
@@ -111,7 +111,7 @@ class ClaimCreationRequest {
       extractedData: ExtractedData(
         geoLocation: providerData.geoLocation,
         url: providerUrl,
-        headers: headers,
+        headers: {...headers, ...requestData.headers},
         cookies: cookieString,
         requestBody:
             (isRequestFromProviderScript

@@ -43,7 +43,7 @@ window.ReclaimMessenger = {
         return false;
     },
     log: (logType, message) => {
-        switch (logType) {
+        switch ((logType || '').toLowerCase()) {
             case 'error':
                 if (window.ReclaimMessenger._send('errorLogs', message)) return;
                 console.error(message);
@@ -72,6 +72,9 @@ window.Reclaim = {
     },
     requiresUserInteraction: (isUserInteractionRequired) => {
         window.ReclaimMessenger.send('requiresUserInteraction', { value: !!isUserInteractionRequired });
+    },
+    reportUserLoggedIn: () => {
+        window.ReclaimMessenger.send('reportUserLoggedIn', {});
     },
     setAllowedAppLinks: (allowedAppLinks) => {
       if (typeof allowedAppLinks !== 'string' && allowedAppLinks !== null && allowedAppLinks !== undefined) {

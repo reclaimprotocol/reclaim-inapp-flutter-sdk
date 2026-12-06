@@ -46,6 +46,38 @@ class HawkeyeInterceptionOptions {
 
   Map<String, dynamic> toJson() => _$HawkeyeInterceptionOptionsToJson(this);
 
+  /// Applies a provider's own [settings] (a JSON object string, from the
+  /// Builder recipe's `interceptorSettings`) on top of these options.
+  ///
+  /// Only keys the provider sets change; anything else keeps the
+  /// feature-flag value. Settings that aren't a JSON object, or carry a value
+  /// of the wrong type, are ignored as a whole so a typo can't half-apply.
+  HawkeyeInterceptionOptions withProviderSettings(String? settings) {
+    if (settings == null || settings.trim().isEmpty) return this;
+    try {
+      final decoded = json.decode(settings);
+      if (decoded is! Map) return this;
+      final method = decoded['interceptionMethod'];
+      final disableFormIntercept = decoded['disableFormIntercept'];
+      final delayFormSubmitForFetch = decoded['delayFormSubmitForFetch'];
+      final knownMethod = method is String
+          ? HawkeyeInterceptionMethod.values.where((value) => value.name == method.toUpperCase()).firstOrNull
+          : null;
+      if ((method != null && knownMethod == null) ||
+          (disableFormIntercept != null && disableFormIntercept is! bool) ||
+          (delayFormSubmitForFetch != null && delayFormSubmitForFetch is! bool)) {
+        return this;
+      }
+      return copyWith(
+        interceptionMethod: knownMethod,
+        disableFormIntercept: disableFormIntercept as bool?,
+        delayFormSubmitForFetch: delayFormSubmitForFetch as bool?,
+      );
+    } on FormatException {
+      return this;
+    }
+  }
+
   HawkeyeInterceptionOptions copyWith({
     bool? disableFormIntercept,
     bool? delayFormSubmitForFetch,

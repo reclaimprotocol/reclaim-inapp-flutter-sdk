@@ -7,7 +7,6 @@ import 'package:uuid/uuid.dart';
 
 import '../constants.dart';
 import '../logging/data/log.dart';
-import '../logging/logging.dart';
 import '../utils/http/http.dart';
 import 'preferences/preference.dart';
 import 'source/source.dart';
@@ -29,9 +28,15 @@ class DiagnosticLogging {
     return newId;
   }
 
+  /// Uploads [entries] to the diagnostics backend.
+  ///
+  /// Failures are reported with [debugPrint], never through [logging]: this is
+  /// the code that drains the log buffer, so logging a failure here appends a
+  /// new record to the very buffer that just failed to upload. On a flaky
+  /// network that feeds back on itself — every failed batch grows the next one.
   Future<void> sendLogs(List<LogEntry> entries) async {
+    if (entries.isEmpty) return;
     try {
-      assert(entries.isNotEmpty, 'Logs must not be empty');
       final body = json.encode({
         'logs': entries,
         'source': await getClientSource(),
@@ -43,27 +48,16 @@ class DiagnosticLogging {
         body: body,
       );
       if (!response.isSuccess) {
-        logging.severe(
-          'Failed to send ${entries.length} logs [${utf8.encode(body).lengthInBytes} B] (batch ${entries.hashCode})',
-          response.body,
+        // Only the shape of the failure — re-encoding and dumping the whole
+        // batch here used to cost a second full json.encode of up to ~1MB on
+        // the UI isolate for every failed upload.
+        debugPrint(
+          'Failed to send ${entries.length} logs [${utf8.encode(body).lengthInBytes} B]: '
+          '${response.statusCode} ${LogEntry.truncateLogString(response.body, maxLength: 500)}',
         );
-      } else {
-        return;
       }
-    } catch (e, s) {
-      logging.severe('Failed to send logs (batch ${entries.hashCode})', e, s);
-    }
-    try {
-      debugPrint(
-        json.encode({
-          'logs': entries,
-          'source': await getClientSource().catchError((_) => 'unknown'),
-          'deviceId': await getDeviceLoggingId(),
-        }),
-      );
-    } catch (e, s) {
-      debugPrint(e.toString());
-      debugPrintStack(stackTrace: s);
+    } catch (e) {
+      debugPrint('Failed to send ${entries.length} logs: $e');
     }
   }
 

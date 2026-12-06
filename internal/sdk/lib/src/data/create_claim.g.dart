@@ -27,12 +27,14 @@ Map<String, dynamic> _$ProviderClaimDataToJson(ProviderClaimData instance) => <S
 };
 
 VerificationCredentials _$VerificationCredentialsFromJson(Map<String, dynamic> json) => VerificationCredentials(
+  type: json['type'] as String? ?? 'embedded-attestor',
   attestorAddress: json['attestor_address'] as String,
   claimSignature: json['claim_signature'] as String,
   attestationReport: json['attestation_report'] as String?,
 );
 
 Map<String, dynamic> _$VerificationCredentialsToJson(VerificationCredentials instance) => <String, dynamic>{
+  'type': instance.type,
   'attestor_address': instance.attestorAddress,
   'claim_signature': instance.claimSignature,
   'attestation_report': ?instance.attestationReport,

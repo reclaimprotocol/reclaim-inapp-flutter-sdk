@@ -37,8 +37,8 @@ void main() {
   group('HawkeyeInterceptionOptions', () {
     test('should have correct default values', () {
       const options = HawkeyeInterceptionOptions();
-      expect(options.disableFormIntercept, isFalse);
-      expect(options.delayFormSubmitForFetch, isTrue);
+      expect(options.disableFormIntercept, isTrue);
+      expect(options.delayFormSubmitForFetch, isFalse);
       expect(options.interceptionMethod, HawkeyeInterceptionMethod.PROXY);
     });
 
@@ -66,22 +66,22 @@ void main() {
 
       expect(applyInterceptorOptionsToTemplate(proxyOptions, template), r'''
     const interceptor = new RequestInterceptor({
-      disableFormIntercept: false,
-      delayFormSubmitForFetch: true,
+      disableFormIntercept: true,
+      delayFormSubmitForFetch: false,
       useProxyForFetch: true, // Set to false to use direct replacement instead of Proxy (default: true)
       useGetterForFetch: false, // Set to true to use getter/setter approach (most robust)
     });''');
       expect(applyInterceptorOptionsToTemplate(directOptions, template), r'''
     const interceptor = new RequestInterceptor({
-      disableFormIntercept: false,
-      delayFormSubmitForFetch: true,
+      disableFormIntercept: true,
+      delayFormSubmitForFetch: false,
       useProxyForFetch: false, // Set to false to use direct replacement instead of Proxy (default: true)
       useGetterForFetch: false, // Set to true to use getter/setter approach (most robust)
     });''');
       expect(applyInterceptorOptionsToTemplate(getterOptions, template), r'''
     const interceptor = new RequestInterceptor({
-      disableFormIntercept: false,
-      delayFormSubmitForFetch: true,
+      disableFormIntercept: true,
+      delayFormSubmitForFetch: false,
       useProxyForFetch: false, // Set to false to use direct replacement instead of Proxy (default: true)
       useGetterForFetch: true, // Set to true to use getter/setter approach (most robust)
     });''');
@@ -109,6 +109,40 @@ void main() {
       useProxyForFetch: false,
       useGetterForFetch: true,
     });''');
+    });
+  });
+
+  group('HawkeyeInterceptionOptions.withProviderSettings', () {
+    const flagOptions = HawkeyeInterceptionOptions();
+
+    test('a provider\'s interceptionMethod overrides the flag, other keys keep it', () {
+      final options = flagOptions.withProviderSettings('{"interceptionMethod":"GETTER_SETTER"}');
+      expect(options.interceptionMethod, HawkeyeInterceptionMethod.GETTER_SETTER);
+      expect(options.disableFormIntercept, isTrue);
+      expect(options.delayFormSubmitForFetch, isFalse);
+    });
+
+    test('applies every supported key', () {
+      final options = flagOptions.withProviderSettings(
+        '{"interceptionMethod":"direct_replacement","disableFormIntercept":false,"delayFormSubmitForFetch":true}',
+      );
+      expect(options.interceptionMethod, HawkeyeInterceptionMethod.DIRECT_REPLACEMENT);
+      expect(options.disableFormIntercept, isFalse);
+      expect(options.delayFormSubmitForFetch, isTrue);
+    });
+
+    test('keeps the flag options for missing, malformed, or mistyped settings', () {
+      final fromFlag = flagOptions.copyWith(interceptionMethod: HawkeyeInterceptionMethod.GETTER_SETTER);
+      for (final settings in [
+        null,
+        '',
+        'not json',
+        '[]',
+        '{"interceptionMethod":"FAST"}',
+        '{"disableFormIntercept":"no"}',
+      ]) {
+        expect(fromFlag.withProviderSettings(settings).toJson(), fromFlag.toJson(), reason: '$settings');
+      }
     });
   });
 }

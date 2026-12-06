@@ -29,6 +29,25 @@ const HAWKEYE_SCRIPT = r'''
   const IS_PATCHED_MODULE = Symbol("rc-patched");
 
   /**
+   * A comparable snapshot of fetch `headers` (a Headers object, an array of
+   * pairs, or a plain object), so an in-place edit by a middleware shows up.
+   */
+  function headersFingerprint(headers) {
+    try {
+      if (typeof Headers !== "undefined" && headers instanceof Headers) {
+        return JSON.stringify(Array.from(headers.entries()));
+      }
+      return JSON.stringify(
+        Array.isArray(headers) ? headers : Object.entries(headers || {})
+      );
+    } catch (error) {
+      // Unreadable headers: treat every call as edited, which sends the
+      // synthesized options as the hook did before.
+      return Math.random().toString();
+    }
+  }
+
+  /**
    * RequestInterceptor class
    * Provides middleware-based interception for both Fetch and XMLHttpRequest
    * Allows monitoring and modification of HTTP requests and responses
@@ -380,14 +399,31 @@ const HAWKEYE_SCRIPT = r'''
                 return Reflect.apply(target, thisArg, argumentsList);
               }
 
+              // `fetch(request)` carries its method, headers, and body on the
+              // Request itself. Describe them for middlewares, but never send
+              // these defaults back to fetch: `{ method: "GET" }` over a POST
+              // Request that has a body throws "Request has method 'GET' and
+              // cannot have a body" (this broke Ticketmaster's sign-in).
+              const isRequestInput =
+                typeof Request !== "undefined" && url instanceof Request;
+              const callerOptions = {
+                ...options,
+                method:
+                  options.method || (isRequestInput ? url.method : "GET"),
+                headers:
+                  options.headers ||
+                  (isRequestInput
+                    ? Object.fromEntries(url.headers.entries())
+                    : {}),
+              };
               const requestData = {
                 url,
-                options: {
-                  ...options,
-                  method: options.method || "GET",
-                  headers: options.headers || {},
-                },
+                options: callerOptions,
               };
+              // Middlewares may edit `requestData.options` in place, so keep
+              // what they were given to tell an edit from no edit.
+              const optionsBefore = { ...callerOptions };
+              const headersBefore = headersFingerprint(callerOptions.headers);
 
               try {
                 // Process request middlewares
@@ -400,11 +436,25 @@ const HAWKEYE_SCRIPT = r'''
                 debug.error("Error in request middleware:", error);
               }
 
-              // Make the actual fetch call with potentially modified data
-              const response = await Reflect.apply(target, thisArg, [
-                requestData.url,
-                requestData.options,
-              ]);
+              // Forward the caller's own arguments unless a middleware
+              // replaced or edited the URL or options.
+              const optionsAfter = requestData.options;
+              const isUnchanged =
+                requestData.url === url &&
+                optionsAfter === callerOptions &&
+                Object.keys(optionsAfter).length ===
+                  Object.keys(optionsBefore).length &&
+                Object.keys(optionsAfter).every(
+                  (key) => optionsAfter[key] === optionsBefore[key]
+                ) &&
+                headersFingerprint(optionsAfter.headers) === headersBefore;
+              const response = await Reflect.apply(
+                target,
+                thisArg,
+                isUnchanged
+                  ? argumentsList
+                  : [requestData.url, requestData.options]
+              );
 
               // Process response middlewares without blocking
               self

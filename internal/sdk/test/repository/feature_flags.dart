@@ -23,10 +23,19 @@ void main() {
 
     tearDown(() {
       mockStorage.clear();
+      repository.clearBuilderRuntimeConfig('builder-session');
       ReclaimOverride.clearAll();
     });
 
     group('getFeatureFlag', () {
+      test('uses Builder runtime flags without the legacy feature-flag API', () async {
+        const identity = SessionIdentity(appId: 'builder', providerId: 'test-provider', sessionId: 'builder-session');
+        repository.registerBuilderRuntimeConfig(identity.sessionId, {'IS_SINGLE_RECLAIM_REQUEST': true});
+
+        expect(await repository.getFeatureFlag(identity, FeatureFlag.isSingleClaimRequest), true);
+        expect(await repository.getFeatureFlag(identity, FeatureFlag.canUseAiFlow), false);
+      });
+
       test('returns default value when no cached or local data exists', () async {
         const identity = SessionIdentity(appId: 'test-app', providerId: 'test-provider', sessionId: 'test-session');
 

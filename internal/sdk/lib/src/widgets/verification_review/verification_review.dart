@@ -197,8 +197,10 @@ class _VerificationReviewPageState extends State<VerificationReviewPage> {
   void initState() {
     super.initState();
     verificationController = VerificationController.readOf(context);
-    final appId = verificationController.request.applicationId;
-    AppInfo.fromAppId(appId).then((appInfo) {
+    final appInfoFuture = verificationController.request.appInfo != null
+        ? Future.value(verificationController.request.appInfo!)
+        : AppInfo.fromAppId(verificationController.request.applicationId);
+    appInfoFuture.then((appInfo) {
       if (mounted) {
         setState(() {
           this.appInfo = appInfo;
@@ -250,7 +252,7 @@ class _VerificationReviewPageState extends State<VerificationReviewPage> {
             appName: appInfo?.appName,
             hasProviderData: providerData != null,
             providerImageUrl: providerData?.logoUrl,
-            providerName: providerData?.name,
+            providerName: providerData?.displayName ?? providerData?.name,
             borderRadius: _borderRadius,
             useInheritedVerificationInformation: true,
           ),
