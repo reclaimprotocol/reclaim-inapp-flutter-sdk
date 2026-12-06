@@ -1,3 +1,18 @@
+## 0.46.1
+
+* Update protocol library with post quantum cryptography support.
+* Update build.reclaimprotocol.org support.
+* Fix the first verification after app start failing with `LateInitializationError`.
+* Build the iOS frameworks with Swift Package Manager (`flutter build swift-package`) instead
+  of CocoaPods, whose trunk is now read-only. Plugins now ship inside a single dynamic
+  `FlutterPluginRegistrant.xcframework` instead of one xcframework per plugin.
+* Stop publishing the iOS SDK to CocoaPods trunk. The iOS SDK is distributed with Swift Package
+  Manager only.
+* Require Flutter 3.50 and Dart 3.14, matching the in-app module.
+* Fix installing the SDK from git: the vendored packages now depend on each other through their
+  folders in this repository (`path: internal/sdk`, `path: internal/tee_operator`) instead of the
+  repository root, which failed with `"name" field doesn't match expected name`.
+
 ## 0.42.1
 
 * Upgrade flutter dependencies

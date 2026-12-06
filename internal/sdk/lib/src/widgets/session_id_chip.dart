@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../reclaim_inapp_sdk.dart';
 import '../assets/assets.dart';
 import '../l10n/provider.dart';
+import '../utils/session_display.dart';
 import 'fonts_loaded.dart';
 import 'shadow.dart';
 import 'svg_icon.dart';
@@ -72,8 +73,10 @@ class SessionIdLabelChip extends StatelessWidget {
                       child: FontsLoaded(
                         child: Text.rich(
                           TextSpan(
+                            // Shortened for the claimant; onTap copies the
+                            // full id.
                             text: (sessionId != null && sessionId.isNotEmpty)
-                                ? sessionId // fmt
+                                ? shortSessionId(sessionId) // fmt
                                 : context.l10n.proofsGeneratedByReclaimProtocolAreSecureAndPrivate,
                             children: [
                               if (sessionId != null && sessionId.isNotEmpty)

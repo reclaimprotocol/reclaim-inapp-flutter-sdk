@@ -42,6 +42,55 @@ class TransparentPlaceholder extends StatelessWidget {
   }
 }
 
+/// Stands in for an app logo when the app has none: the first letter of
+/// [appName], or a generic app icon when the name is empty.
+class AppIconPlaceholder extends StatelessWidget {
+  /// Creates a placeholder of [size] for the app named [appName].
+  const AppIconPlaceholder({super.key, required this.appName, required this.size, this.borderRadius});
+
+  /// Name of the app; may be empty.
+  final String appName;
+
+  /// Width and height of the placeholder.
+  final double size;
+
+  /// Corner radius; defaults to 16.
+  final BorderRadiusGeometry? borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final name = appName.trim();
+    final initial = name.isEmpty ? null : String.fromCharCodes(name.runes.take(1)).toUpperCase();
+    return Semantics(
+      label: name.isEmpty ? 'App' : name,
+      child: Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHighest,
+          borderRadius: borderRadius ?? const BorderRadius.all(Radius.circular(16)),
+          border: Border.all(color: colorScheme.outlineVariant),
+        ),
+        child: ExcludeSemantics(
+          child: initial == null
+              ? Icon(Icons.apps_rounded, size: size * 0.5, color: colorScheme.onSurfaceVariant)
+              : Text(
+                  initial,
+                  style: TextStyle(
+                    fontSize: size * 0.42,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurfaceVariant,
+                    height: 1,
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
 class LogoIcon extends StatelessWidget {
   const LogoIcon({
     super.key,

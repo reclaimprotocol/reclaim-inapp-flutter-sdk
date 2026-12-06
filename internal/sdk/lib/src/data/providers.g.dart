@@ -35,6 +35,7 @@ Map<String, dynamic> _$ReclaimDataProvidersToJson(ReclaimDataProviders instance)
 
 HttpProvider _$HttpProviderFromJson(Map<String, dynamic> json) => HttpProvider(
   name: json['name'] as String?,
+  displayName: json['displayName'] as String?,
   description: json['description'] as String?,
   logoUrl: json['logoUrl'] as String,
   providerType: $enumDecodeNullable(_$ProviderTypeEnumMap, json['providerType']),
@@ -49,6 +50,7 @@ HttpProvider _$HttpProviderFromJson(Map<String, dynamic> json) => HttpProvider(
       $enumDecodeNullable(_$InjectionTypeEnumMap, json['injectionType'], unknownValue: InjectionType.UNKNOWN) ??
       InjectionType.HAWKEYE,
   disableRequestReplay: json['disableRequestReplay'] as bool?,
+  interceptorSettings: json['interceptorSettings'] as String?,
   providerHash: json['providerHash'] as String?,
   additionalClientOptions: json['additionalClientOptions'] as Map<String, dynamic>?,
   verificationType: json['verificationType'] as String?,
@@ -64,6 +66,7 @@ HttpProvider _$HttpProviderFromJson(Map<String, dynamic> json) => HttpProvider(
 
 Map<String, dynamic> _$HttpProviderToJson(HttpProvider instance) => <String, dynamic>{
   'name': instance.name,
+  'displayName': instance.displayName,
   'description': instance.description,
   'logoUrl': instance.logoUrl,
   'providerType': _$ProviderTypeEnumMap[instance.providerType],
@@ -76,6 +79,7 @@ Map<String, dynamic> _$HttpProviderToJson(HttpProvider instance) => <String, dyn
   'isVerified': instance.isVerified,
   'injectionType': _$InjectionTypeEnumMap[instance.injectionType],
   'disableRequestReplay': instance.disableRequestReplay,
+  'interceptorSettings': instance.interceptorSettings,
   'providerHash': instance.providerHash,
   'additionalClientOptions': instance.additionalClientOptions,
   'verificationType': instance.verificationType,
@@ -120,6 +124,8 @@ DataProviderRequest _$DataProviderRequestFromJson(Map<String, dynamic> json) => 
       [],
   writeRedactionMode: WriteRedactionMode.tryFromJson(json['writeRedactionMode']),
   bodySniff: json['bodySniff'] == null ? null : BodySniff.fromJson(json['bodySniff'] as Map<String, dynamic>),
+  headers: (json['headers'] as Map<String, dynamic>?)?.map((k, e) => MapEntry(k, e as String)) ?? {},
+  additionalClientOptions: json['additionalClientOptions'] as Map<String, dynamic>?,
   requestHash: json['requestHash'] as String?,
   expectedPageUrl: json['expectedPageUrl'] as String?,
   credentials: json['credentials'] == null
@@ -135,6 +141,8 @@ Map<String, dynamic> _$DataProviderRequestToJson(DataProviderRequest instance) =
   'responseRedactions': instance.responseRedactions,
   'writeRedactionMode': _$WriteRedactionModeEnumMap[instance.writeRedactionMode],
   'bodySniff': instance.bodySniff,
+  'headers': instance.headers,
+  'additionalClientOptions': instance.additionalClientOptions,
   'credentials': _$WebCredentialsTypeEnumMap[instance.credentials]!,
   'requestHash': instance.requestHash,
   'expectedPageUrl': instance.expectedPageUrl,
@@ -142,7 +150,13 @@ Map<String, dynamic> _$DataProviderRequestToJson(DataProviderRequest instance) =
 
 const _$UrlTypeEnumMap = {UrlType.REGEX: 'REGEX', UrlType.CONSTANT: 'CONSTANT', UrlType.TEMPLATE: 'TEMPLATE'};
 
-const _$RequestMethodTypeEnumMap = {RequestMethodType.GET: 'GET', RequestMethodType.POST: 'POST'};
+const _$RequestMethodTypeEnumMap = {
+  RequestMethodType.GET: 'GET',
+  RequestMethodType.POST: 'POST',
+  RequestMethodType.PUT: 'PUT',
+  RequestMethodType.PATCH: 'PATCH',
+  RequestMethodType.DELETE: 'DELETE',
+};
 
 const _$WriteRedactionModeEnumMap = {WriteRedactionMode.zk: 'zk', WriteRedactionMode.keyUpdate: 'key-update'};
 

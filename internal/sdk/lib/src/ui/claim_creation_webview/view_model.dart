@@ -210,6 +210,13 @@ class ClaimCreationWebClientViewModel extends ObservableNotifier<ClaimCreationWe
   }
 
   void onLoadStart() {
+    // The browser engine's own navigation-start signal, recorded once per
+    // provider: `_onLoad` (view.dart) only calls this for a real, non-blank
+    // navigation, so the first call is a genuine instant to measure
+    // `verification_page_ready`'s `loadDurationMs` from — unlike the
+    // injected script's `pageLoadComplete`, which carries no start instant
+    // of its own.
+    _firstLoadStartTime ??= DateTime.now();
     value = value.copyWith(isLoading: true, hasLoadedRequestedUrl: true);
     if (!_isWebPageReady && value.requestedUrl?.isNotEmpty == true) {
       _isWebPageReady = true;
@@ -218,6 +225,14 @@ class ClaimCreationWebClientViewModel extends ObservableNotifier<ClaimCreationWe
   }
 
   bool _isWebPageReady = false;
+
+  DateTime? _firstLoadStartTime;
+
+  /// The instant this provider's webview first began a real navigation, or
+  /// `null` if none has been observed yet. Consumed by
+  /// `WebViewJSHandlerManager` to build `verification_page_ready`'s
+  /// `loadDurationMs`.
+  DateTime? get firstLoadStartTime => _firstLoadStartTime;
 
   void onLoadStop() {
     value = value.copyWith(isLoading: false, lastLoadStopTime: DateTime.now());

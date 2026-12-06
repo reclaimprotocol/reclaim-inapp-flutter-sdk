@@ -1,3 +1,24 @@
+## 4.3.0
+
+* Update dependencies and native library
+* Post-Quantum TLS support for TEEs has been implemented and attestor is now post-quantum cryptography ready
+
+## 4.2.0
+
+* Update dependencies and native library
+
+## 4.1.0
+
+* Update dependencies and native library
+
+## 3.6.0
+
+* Update attestor operator library
+
+## 3.5.0
+
+* Fix attestor auth with updated tee library
+
 ## 3.4.0
 
 * Update tee library

@@ -13,6 +13,8 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    - lib/src/generated/**
+    - lib/src/l10n/generated/**
 formatter:
   page_width: 120
 linter:
@@ -39,4 +41,3 @@ linter:
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options
 # https://dart.dev/tools/linter-rules
-

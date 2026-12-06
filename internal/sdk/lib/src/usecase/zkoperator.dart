@@ -13,6 +13,7 @@ import '../exception/exception.dart';
 import '../logging/logging.dart';
 import '../repository/feature_flags.dart';
 import '../services/base_http.dart';
+import '../services/session.dart' show isBuilderSession;
 
 class ZkOperatorManager {
   final log = logging.child('ZkOperatorManager');
@@ -30,7 +31,8 @@ class ZkOperatorManager {
     return requestUsesOprfMpc || provider.customInjection?.toLowerCase().contains('oprf-mpc') == true;
   }
 
-  // Can improve performance by 12% by pre-initializing the algorithms that are needed for the requests (Computed from tests).
+  // Pre-initializing the algorithms a provider's requests need saves about
+  // 12% of end-to-end latency, based on test measurements.
   Future<void> prepareOperatorForAlgorithmWithHints(HttpProvider provider) async {
     final logger = log.child('prepareZKOperatorWithHints');
     try {
@@ -134,26 +136,58 @@ class ZkOperatorManager {
     }
   }
 
+  /// Which prover a session runs on, and why.
+  ///
+  /// Builder mode is TEE-only. Proxy mode there is not a slower alternative but
+  /// a different trust model, and Builder signs and delivers the result on the
+  /// strength of the attestation. The Builder rule deliberately outranks BOTH
+  /// the feature flag and the manual toggle — "available but off by default"
+  /// would still leave a way to run a Builder verification proxied.
+  static ({bool useTee, String reason}) decideOperatorMode({
+    required bool isBuilderSession,
+    required bool? explicitUseTeeOperator,
+    required bool featureFlagUseTee,
+  }) {
+    if (isBuilderSession) {
+      return (useTee: true, reason: 'builder-mode');
+    }
+
+    if (explicitUseTeeOperator != null) {
+      return (useTee: explicitUseTeeOperator, reason: 'toggle-override');
+    }
+
+    return (useTee: featureFlagUseTee, reason: 'feature-flag');
+  }
+
   Future<void> setupZkOperator(SessionIdentity identity, {bool? explicitUseTeeOperator}) async {
     try {
-      // Fetch rollout configuration from feature flags in parallel
+      // Feature flag repository used below when neither a Builder session
+      // nor an explicit override already decides the mode.
       final featureFlagsRepo = FeatureFlagRepository();
 
-      // Determine final decision: toggle override or feature flag
+      // Determine the final decision: toggle override or feature flag.
       final bool shouldUseTeeMode;
       final String reason;
 
-      if (explicitUseTeeOperator != null) {
-        // Manual override from toggle
-        shouldUseTeeMode = explicitUseTeeOperator;
-        reason = 'toggle-override';
+      if (isBuilderSession(identity.sessionId) || explicitUseTeeOperator != null) {
+        final decision = decideOperatorMode(
+          isBuilderSession: isBuilderSession(identity.sessionId),
+          explicitUseTeeOperator: explicitUseTeeOperator,
+          featureFlagUseTee: false,
+        );
+        shouldUseTeeMode = decision.useTee;
+        reason = decision.reason;
       } else {
         final useTEE = await featureFlagsRepo.getFeatureFlag(identity, FeatureFlag.useTEE);
         log.info('🎯 TEE Rollout Configuration: useTEE=$useTEE ');
 
-        // Use feature flag
-        shouldUseTeeMode = useTEE;
-        reason = 'feature-flag';
+        final decision = decideOperatorMode(
+          isBuilderSession: false,
+          explicitUseTeeOperator: null,
+          featureFlagUseTee: useTEE,
+        );
+        shouldUseTeeMode = decision.useTee;
+        reason = decision.reason;
       }
       log.info('✅ TEE mode decision: $shouldUseTeeMode (reason: $reason)');
 

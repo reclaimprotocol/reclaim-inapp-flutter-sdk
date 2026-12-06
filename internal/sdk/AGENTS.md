@@ -57,13 +57,16 @@ This is a Flutter SDK package that provides pre-built widgets to export user dat
 - AVOID public late final fields without initializers
 - CONSIDER making your constructor `const` if the class supports it
 
-## HTTP Client Usage
+## HTTP client usage
 
 **IMPORTANT**: 
-- **DO NOT use `dio`** - The dio package is being phased out
-- **PREFER `ReclaimHttpClient`** - Use the custom HTTP client that handles caching, retries, and reliability features
-- **Use `http` package** - For basic HTTP needs, use the standard `http` package
-- **Migration**: When updating code, replace `dio` usage with `ReclaimHttpClient` or `http` package
+- **New code**: Prefer `ReclaimHttpClient` for SDK requests and `http` for simple requests.
+- **Builder mode**: Use the generated client in `lib/src/generated/builder_bridge_api/`; keep its
+  transport and models generated from the Builder OpenAPI contract.
+  `x-reclaim-vc-id` identifies the registered client for request routing; it is
+  public and does not authenticate the caller.
+- **Existing code**: Some legacy modules still use `dio`. Do not introduce new `dio`
+  dependencies or expand that usage; migrate a legacy call only when the change is in scope.
 
 Example of preferred HTTP usage:
 ```dart
@@ -74,7 +77,7 @@ final response = await ReclaimHttpClient().get(url);
 import 'package:http/http.dart' as http;
 final response = await http.get(Uri.parse(url));
 
-// BAD - Don't use dio
+// Avoid adding new Dio calls
 import 'package:dio/dio.dart'; // Avoid this
 ```
 
@@ -184,7 +187,7 @@ AppInfo copyWith({String? appName, String? appImage}) {
 1. **Follow Architecture** - Review and follow `docs/ARCHITECTURE.md` for architectural patterns and guidelines
 2. **Follow Effective Dart** - Strictly adhere to https://dart.dev/effective-dart
 3. **Use ReclaimHttpClient** - Prefer the custom HTTP client for reliability and performance
-4. **Avoid dio** - The dio package is being phased out, use http package or ReclaimHttpClient instead
+4. **Avoid new dio usage** - Existing legacy Dio code remains until it can be migrated safely
 5. **Never use freezed** - This project uses json_serializable exclusively
 6. **Check existing patterns** - Follow established code patterns before implementing new features
 7. **Maintain consistency** - Match the existing code style and structure
@@ -210,10 +213,23 @@ When making changes:
 
 Before submitting changes, ensure:
 - [ ] Code follows Effective Dart guidelines
-- [ ] HTTP requests use ReclaimHttpClient or http package (not dio)
+- [ ] New HTTP requests use ReclaimHttpClient or http (existing legacy Dio code is unchanged)
 - [ ] All public APIs have dartdoc comments
 - [ ] Code is formatted with `dart format`
 - [ ] `dart analyze` shows no issues
 - [ ] Generated code is up to date
 - [ ] Naming conventions are followed
 - [ ] Existing patterns are maintained
+
+## Documentation and generated files
+
+- Keep Builder behavior documented in `docs/builder-mode.md`. Use `api=2`,
+  `x-reclaim-vc-id`, Builder-owned signing and encryption, and raw-proof result
+  submission consistently.
+- Write public API documentation as short dartdoc sentences. Use active voice,
+  present tense, and task-oriented headings.
+- Do not edit generated `.g.dart` or `lib/src/generated/` files by hand. Update
+  the source schema or OpenAPI contract, then run the relevant generator and
+  formatter.
+- Before handing off a change, inspect both the committed branch diff and any
+  uncommitted work, then run focused formatting, analysis, and tests.

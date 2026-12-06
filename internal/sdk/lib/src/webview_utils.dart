@@ -309,6 +309,66 @@ const sessionUserInteractionInjection = """
     reportInteraction('char');
     reportTyped();
   }, true);
+
+  // Bounded counts for `user_interaction_summary`. Only numbers leave the
+  // page: never typed values, key order, coordinates, or element details.
+  const SPECIAL_KEYS = { Backspace: 'BACKSPACE', Delete: 'DELETE', Enter: 'ENTER', Tab: 'TAB', Escape: 'ESCAPE' };
+  let counts = null;
+  let lastScrollAt = 0;
+
+  function pending() {
+    counts = counts || { clickCount: 0, scrollCount: 0, characterCount: 0, authSubmitCount: 0, specialKeyCounts: {} };
+    return counts;
+  }
+
+  function bump(field, by) {
+    pending()[field] += by === undefined ? 1 : by;
+  }
+
+  function flushCounts() {
+    if (!counts) return;
+    const delta = counts;
+    counts = null;
+    window.flutter_inappwebview.callHandler('interactionCounts', JSON.stringify(delta));
+  }
+
+  document.addEventListener('pointerdown', function(event) {
+    if (event.isTrusted) bump('clickCount');
+  }, true);
+
+  document.addEventListener('scroll', function(event) {
+    if (!event.isTrusted) return;
+    // One scroll gesture fires many events; count gestures, not frames.
+    const now = Date.now();
+    if (now - lastScrollAt > 500) bump('scrollCount');
+    lastScrollAt = now;
+  }, true);
+
+  document.addEventListener('keydown', function(event) {
+    if (!event.isTrusted) return;
+    const name = SPECIAL_KEYS[event.key];
+    if (!name) return;
+    const keys = pending().specialKeyCounts;
+    keys[name] = (keys[name] || 0) + 1;
+  }, true);
+
+  document.addEventListener('input', function(event) {
+    if (!event.isTrusted) return;
+    // Soft keyboards often send no keydown per character, so characters are
+    // counted from what each input event inserted.
+    if (typeof event.data === 'string' && event.data.length) bump('characterCount', event.data.length);
+  }, true);
+
+  document.addEventListener('submit', function(event) {
+    if (!event.isTrusted) return;
+    const form = event.target;
+    if (form && form.querySelector && form.querySelector('input[type=password], input[type=email], input[autocomplete~=username]')) {
+      bump('authSubmitCount');
+    }
+  }, true);
+
+  setInterval(flushCounts, 5000);
+  window.addEventListener('pagehide', flushCounts, true);
 })();
 """;
 
@@ -317,7 +377,11 @@ class InjectionRequest {
   final String? bodySniffRegex;
   final DataProviderRequest dataRequest;
 
-  const InjectionRequest({required this.urlRegex, required this.bodySniffRegex, required this.dataRequest});
+  const InjectionRequest({
+    required this.urlRegex,
+    required this.bodySniffRegex,
+    required this.dataRequest,
+  });
 
   static Iterable<InjectionRequest> fromDataRequests(
     List<DataProviderRequest> requests,
@@ -325,9 +389,19 @@ class InjectionRequest {
   ) {
     return requests.map((e) {
       return InjectionRequest(
-        urlRegex: convertTemplateToRegex(template: e.url ?? '', parameters: parameters, extraEscape: true).$1,
+        urlRegex: anchorUrlRegex(
+          convertTemplateToRegex(
+            template: e.url ?? '',
+            parameters: parameters,
+            extraEscape: true,
+          ).$1,
+          e.urlType,
+        ),
         bodySniffRegex: e.bodySniff?.enabled == true
-            ? convertTemplateToRegex(template: e.bodySniff?.template ?? '', parameters: parameters).$1
+            ? convertTemplateToRegex(
+                template: e.bodySniff?.template ?? '',
+                parameters: parameters,
+              ).$1
             : null,
         dataRequest: e,
       );
@@ -335,25 +409,46 @@ class InjectionRequest {
   }
 
   Map<String, dynamic> toJson() {
-    return {'urlRegex': urlRegex.replaceAll('\\\\', '\\'), 'bodySniffRegex': bodySniffRegex?.replaceAll('\\\\', '\\')};
+    return {
+      'urlRegex': urlRegex.replaceAll('\\\\', '\\'),
+      'bodySniffRegex': bodySniffRegex?.replaceAll('\\\\', '\\'),
+    };
   }
 }
 
 const _sendRequestLogs =
     r"window.flutter_inappwebview.callHandler('requestLogs', JSON.stringify({ requestBody: typeof requestBody === 'string' ? requestBody : ((requestBody !== null && typeof requestBody === 'object') ? JSON.stringify(requestBody) : ''), url: url || '', responseBody: responseText || '', method: requestMethod || '', currentPageUrl: window.location.href || '', contentType: headers['content-type'] || headers['Content-Type'] || '', metadata: { loadEventStart: new Date((window.performance.timeOrigin + (window.performance.getEntriesByType('navigation')[0].loadEventStart))).toISOString(),  receivedAt: new Date().toISOString() }}));";
 
-String applyInterceptorOptionsToTemplate(HawkeyeInterceptionOptions options, String template) {
+String applyInterceptorOptionsToTemplate(
+  HawkeyeInterceptionOptions options,
+  String template,
+) {
   _log.info('[INJECTION] Hawkeye interception options set to $options');
   return template
-      .replaceFirst(r'\(disableFormIntercept)', options.disableFormIntercept.toString())
-      .replaceFirst(r'\(delayFormSubmitForFetch)', options.delayFormSubmitForFetch.toString())
-      .replaceFirst(r'\(useProxyForFetch)', options.interceptionMethod.useProxyForFetch.toString())
-      .replaceFirst(r'\(useGetterForFetch)', options.interceptionMethod.useGetterForFetch.toString());
+      .replaceFirst(
+        r'\(disableFormIntercept)',
+        options.disableFormIntercept.toString(),
+      )
+      .replaceFirst(
+        r'\(delayFormSubmitForFetch)',
+        options.delayFormSubmitForFetch.toString(),
+      )
+      .replaceFirst(
+        r'\(useProxyForFetch)',
+        options.interceptionMethod.useProxyForFetch.toString(),
+      )
+      .replaceFirst(
+        r'\(useGetterForFetch)',
+        options.interceptionMethod.useGetterForFetch.toString(),
+      );
 }
 
 final _log = logging.child('webview_utils');
 
-String injectInterceptorScript(InjectionType injectionType, {required HawkeyeInterceptionOptions options}) {
+String injectInterceptorScript(
+  InjectionType injectionType, {
+  required HawkeyeInterceptionOptions options,
+}) {
   _log.config('[INJECTION] Using $injectionType');
   switch (injectionType) {
     case InjectionType.CDP:
@@ -381,7 +476,9 @@ String createInjection(
   InjectionType injectionType, {
   required HawkeyeInterceptionOptions options,
 }) {
-  logging.child('createInjection').config('disableRequestReplay: $disableRequestReplay');
+  logging
+      .child('createInjection')
+      .config('disableRequestReplay: $disableRequestReplay');
   return """
     window.ReclaimInjected = true;
     ${injectInterceptorScript(injectionType, options: options)}
@@ -419,13 +516,26 @@ String createManualVerificationInjections(
   return s;
 }
 
+/// Anchors a request URL [regex] so a match agrees with the URL the claim proves.
+///
+/// A claim for a template URL keeps the template, so only the start is
+/// anchored and the template may still match a longer URL. Any other claim
+/// proves the URL the page requested, and Builder rejects a proof whose URL
+/// differs from the provider's, so that URL must match in full.
+String anchorUrlRegex(String regex, UrlType? urlType) {
+  return urlType == UrlType.TEMPLATE ? '^$regex' : '^$regex\$';
+}
+
 String escapeSpecialCharacters(String input, {bool extraEscape = false}) {
   return input.replaceAllMapped(RegExp(r'[[\]()*+?.,\\^$|#]'), (Match match) {
     return extraEscape ? '\\\\${match[0]}' : '\\${match[0]}';
   });
 }
 
-String escapeRegexTemplate({String regexTemplate = '', bool extraEscape = false}) {
+String escapeRegexTemplate({
+  String regexTemplate = '',
+  bool extraEscape = false,
+}) {
   const greedyPattern = '(.*)';
   const lazyPattern = '(.*?)';
   return regexTemplate
@@ -439,46 +549,82 @@ String escapeRegexTemplate({String regexTemplate = '', bool extraEscape = false}
       .join(greedyPattern);
 }
 
-typedef ConvertedTemplateResult = (String template, List<String> allVars, List<String> unSubstitutedVars);
+typedef ConvertedTemplateResult = (
+  String template,
+  List<String> allVars,
+  List<String> unSubstitutedVars,
+);
 
+/// Returns the names of the named capture groups (`(?<name>...)`) in the regex
+/// [template], in the order they appear.
+///
+/// Only real group openings count. Escaped characters, character classes, and
+/// lookbehinds (`(?<=`, `(?<!`) are skipped, so a lazy quantifier followed by a
+/// tag, as in `[\s\S]*?</p>`, isn't mistaken for a group named `/p`.
 Iterable<String> getRegexTemplateVariables(String template) {
-  try {
-    _log.info('Getting regex template variables for `$template`');
-    return regexTemplateParamRegex
-        .allMatches(template)
-        .map((match) => match.group(1))
-        .whereType<String>()
-        // force eager evaluation
-        .toList();
-  } catch (e, s) {
-    _log.severe('Failed to get regex template variables for `$template`', e, s);
-    _log.finer({
-      'template': template,
-      'match': regexTemplateParamRegex.allMatches(template),
-      'matches': regexTemplateParamRegex
-          .allMatches(template)
-          .map(
-            (e) => [
-              e,
-              e.groups([0, 1]),
-            ],
-          ),
-    });
-    rethrow;
+  final names = <String>[];
+  var inCharacterClass = false;
+  for (var i = 0; i < template.length; i++) {
+    final char = template[i];
+    if (char == r'\') {
+      // Skip the escaped character.
+      i++;
+    } else if (inCharacterClass) {
+      if (char == ']') inCharacterClass = false;
+    } else if (char == '[') {
+      inCharacterClass = true;
+    } else if (char == '(' && template.startsWith('?<', i + 1)) {
+      final name = _regexGroupNameRegex.matchAsPrefix(template, i + 3)?.group(1);
+      if (name != null) names.add(name);
+    }
   }
+  _log.info('Found regex template variables $names in `$template`');
+  return names;
+}
+
+/// A group name followed by `>`, as in `(?<name>`. Names starting with `=` or
+/// `!` are lookbehinds (`(?<=`, `(?<!`), not groups.
+final _regexGroupNameRegex = RegExp(r'([^>=!][^>]*)>');
+
+/// Returns the value of each parameter in [parameterNames] from [match].
+///
+/// A parameter takes the named group with the same name. Otherwise, it takes
+/// the capture group at the same position, or null if the regex has fewer
+/// groups than parameters.
+List<String?> getRegexParameterValues(RegExpMatch match, List<String> parameterNames) {
+  final groupNames = match.groupNames.toSet();
+  return [
+    for (var i = 0; i < parameterNames.length; i++)
+      if (groupNames.contains(parameterNames[i]))
+        match.namedGroup(parameterNames[i])
+      else if (i < match.groupCount)
+        match.group(i + 1)
+      else
+        null,
+  ];
 }
 
 Iterable<String> getTemplateVariables(String template) {
-  return templateParamRegex.allMatches(template).map((match) => match.group(1)).whereType<String>();
+  return templateParamRegex
+      .allMatches(template)
+      .map((match) => match.group(1))
+      .whereType<String>();
 }
 
-String interpolateParamValue(String template, String param, Map<String, String> values) {
+String interpolateParamValue(
+  String template,
+  String param,
+  Map<String, String> values,
+) {
   final value = values[param];
   if (value == null) return template;
   return template.replaceAll('{{$param}}', value);
 }
 
-String interpolateTemplateWithValues(String template, Map<String, String> values) {
+String interpolateTemplateWithValues(
+  String template,
+  Map<String, String> values,
+) {
   String value = template;
   for (final param in values.keys) {
     value = interpolateParamValue(value, param, values);
@@ -502,7 +648,10 @@ ConvertedTemplateResult convertTemplateToRegex({
     } else {
       unSubstitutedVars.add(param);
 
-      final replacement = matchTypeOverride == MatchType.GREEDY || param.endsWith('GRD') ? '(.*)' : '(.*?)';
+      final replacement =
+          matchTypeOverride == MatchType.GREEDY || param.endsWith('GRD')
+          ? '(.*)'
+          : '(.*?)';
       template = template.replaceAll('{{$param}}', replacement);
     }
   }

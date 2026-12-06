@@ -32,6 +32,7 @@ class VerificationViewPageRoute extends PageRoute<dynamic> with CupertinoRouteTr
   Widget buildContent(BuildContext context) {
     return ReclaimThemeProvider(
       applicationId: verificationController.request.applicationId,
+      appInfo: verificationController.request.appInfo,
       locale: verificationController.options.locale,
       builder: (context) {
         return verificationController.wrap(

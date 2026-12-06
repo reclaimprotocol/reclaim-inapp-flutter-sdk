@@ -14,6 +14,7 @@ import '../../exception/exception.dart';
 import '../../logging/logging.dart';
 import '../../repository/feature_flags.dart';
 import '../../services/ai_services/ai_client_services.dart';
+import '../../services/builder_verification.dart' show builderProblem;
 import '../../services/cookie_service.dart';
 import '../../services/hybrid_screenshot_service.dart';
 import '../../services/request_matcher.dart';
@@ -33,6 +34,7 @@ import '../../widgets/feature_flags.dart';
 import '../../widgets/verification_review/controller.dart';
 import '../../widgets/verification_review/verification_review.dart';
 import '../dev/dev.dart';
+import 'builder_request_events.dart';
 import 'manual_review/manual_review.dart';
 import 'user_interaction_handler.dart';
 import 'view_model.dart';
@@ -65,6 +67,36 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
   late VerificationReviewController _verificationReviewController;
   InAppWebViewController? _mainWebViewController;
   late WebViewJSHandlerManager _handlerManager;
+
+  /// How long a failed response validation waits for another matching request
+  /// before it fails the verification.
+  static const _validationFailureGracePeriod = Duration(seconds: 30);
+
+  /// Fails the verification after an unexpected validation error, unless a
+  /// newer matching request arrives first. See [_scheduleValidationFailure].
+  Timer? _pendingValidationFailure;
+
+  /// Fails the verification with [exception] after
+  /// [_validationFailureGracePeriod].
+  ///
+  /// The site may send the matching request again, for example after a reload,
+  /// and that attempt can still succeed. [onProofDataReceived] cancels this when
+  /// a new matching request arrives, so the verification only fails if nothing
+  /// recovers it.
+  void _scheduleValidationFailure(VerificationController verification, ReclaimException exception) {
+    _pendingValidationFailure?.cancel();
+    _pendingValidationFailure = Timer(_validationFailureGracePeriod, () {
+      _pendingValidationFailure = null;
+      if (!mounted) return;
+      logger.severe('No matching request recovered from the validation error. Failing the verification.', exception);
+      verification.updateException(exception);
+    });
+  }
+
+  void _cancelPendingValidationFailure() {
+    _pendingValidationFailure?.cancel();
+    _pendingValidationFailure = null;
+  }
 
   @override
   HybridScreenshotService? get screenshotService => _screenshotService;
@@ -206,9 +238,11 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
     logger.info('Disposing claim creation webview');
     _sessionNoActivityObserverTimer?.cancel();
     _sessionNoActivityObserverTimer = null;
+    _cancelPendingValidationFailure();
     for (final s in _subscriptions) {
       s.cancel();
     }
+    _handlerManager.dispose();
     _aiActionController?.stop();
     _screenshotService?.dispose();
     _manualReviewController.dispose();
@@ -316,6 +350,7 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
       evaluateIfNavigationToExpectedPageIsRequired();
     }
     _hideReviewSheetIfRequired(controller, uri);
+    _handlerManager.probeSignInNow(controller, uri);
   }
 
   static bool _hasWaitedForZKOperatorInitWithLongDuration = false;
@@ -480,6 +515,7 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
       vm.setController(controller);
 
       _mainWebViewController = controller;
+      _handlerManager.startSignInDetection(controller);
 
       // Start hybrid screenshot capturing if this is an AI provider
       if (_screenshotService != null) {
@@ -739,6 +775,52 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
     return timeoutDuration;
   }
 
+  /// Reports a Builder request-level event through [verification]'s
+  /// configured execution. Returns without effect outside a Builder-driven
+  /// verification, where there's no execution to report to.
+  Future<void> _reportBuilderEvent(
+    VerificationController verification,
+    String event,
+    Map<String, dynamic> eventData,
+  ) async {
+    final execution = verification.request.builderExecution;
+    if (execution == null) return;
+    await execution.reportEvent(event, eventData);
+  }
+
+  /// Computes the attempt number for [requestData] and, when it is a retry
+  /// of a request whose previous attempt is known to have failed, reports
+  /// `request_claim_retrying` first.
+  ///
+  /// Centralized because both the matched-request and provider-script claim
+  /// paths need the same attempt bookkeeping before building their own
+  /// `request_claim_created` payload. The previous attempt's failure comes
+  /// from [ClaimCreationControllerState.claimsByRequest], keyed by
+  /// `requestIdentifier` (a stable hash of the request's declared template
+  /// fields) rather than `requestHash`, because that is the key this
+  /// per-provider state already uses to look up one declared request's
+  /// status regardless of how many times it has been attempted.
+  Future<int> _recordClaimAttempt(
+    VerificationController verification,
+    ClaimCreationController claimCreationController,
+    DataProviderRequest requestData,
+  ) async {
+    final previousError = claimCreationController.value.maybeGet(requestData.requestIdentifier)?.internalError?.error;
+    final attempt = claimCreationController.recordClaimAttempt(requestData.requestHash);
+    if (attempt > 1 && previousError != null) {
+      await _reportBuilderEvent(
+        verification,
+        'request_claim_retrying',
+        requestClaimRetryingEventData(
+          attempt: attempt,
+          problem: builderProblem(previousError),
+          requestId: requestData.requestHash,
+        ),
+      );
+    }
+    return attempt;
+  }
+
   bool _canIntercept = false;
 
   void onInterceptedRequest(List<dynamic> args) {
@@ -770,8 +852,18 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
           Level.INFO.withEvent(LogEventType.REQUEST_MATCHED),
           'Request matched with internal claim request id ${it.dataRequest.requestIdentifier}',
         );
+        // Best-effort and fire-and-forget: reporting must not delay starting
+        // the claim below.
+        unawaited(
+          _reportBuilderEvent(
+            verification,
+            'request_matched',
+            requestMatchedEventData(httpMethod: it.dataRequest.method.name, requestId: it.dataRequest.requestHash),
+          ),
+        );
         onProofDataReceived(normalizedRequest, it.dataRequest);
       }
+      unawaited(_handlerManager.onRequestMatched());
     }
   }
 
@@ -780,6 +872,9 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
     logger.info('Completed request matching to start proof generation from webview');
 
     _onActivity();
+    // This newer matching request can still succeed, so don't fail the
+    // verification for an earlier one's validation error.
+    _cancelPendingValidationFailure();
 
     final vm = ClaimCreationWebClientViewModel.readOf(context);
     final messenger = ActionBarMessenger.of(context);
@@ -835,6 +930,19 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
       }
       logger.info('Claim creation process is starting..');
 
+      final attempt = await _recordClaimAttempt(verification, claimCreationController, requestData);
+      await _reportBuilderEvent(
+        verification,
+        'request_claim_created',
+        requestClaimCreatedEventData(
+          trigger: ClaimTrigger.matchedRequest,
+          proofEngine: Attestor.instance.useTeeOperator ? 'TEE' : 'ZK',
+          requestId: requestData.requestHash,
+          attempt: attempt,
+        ),
+      );
+      if (!mounted) return;
+
       final isSingleClaimRequest = await FeatureFlagsProvider.readOf(context).get(FeatureFlag.isSingleClaimRequest);
 
       var request = ClaimCreationRequest(
@@ -869,15 +977,42 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
           'Validating claim request parameters',
         );
         // update request with extracted data here with response redactions
-        request = await retry(
-          () async {
-            return await claimCreationController.validateClaim(proofData['response'], request);
-          },
-          retryIf: (e) {
-            logger.warning('failed to create request with updated provider params, checking if we can retry', e);
-            return e is AttestorClientNotReadyException || e is TimeoutException;
-          },
-        );
+        try {
+          request = await retry(
+            () async {
+              return await claimCreationController.validateClaim(proofData['response'], request);
+            },
+            retryIf: (e) {
+              logger.warning('failed to create request with updated provider params, checking if we can retry', e);
+              // Attestor calls already retry their own timeouts within a fixed
+              // deadline, so retrying timeouts here would multiply that wait.
+              return e is AttestorClientNotReadyException;
+            },
+          );
+        } on ReclaimException {
+          rethrow;
+        } on ClaimCreationCancelledException {
+          rethrow;
+        } on WorkCanceledException {
+          rethrow;
+        } catch (e, s) {
+          // Fail the verification unless another matching request recovers it.
+          // Otherwise the error is only logged below and the verification waits
+          // until the user closes it.
+          logger.event(
+            Level.SEVERE.withEvent(LogEventType.CLAIM_PARAMETER_VALIDATION_FAILED_EXCEPTION),
+            'Unexpected error while validating the response against the provider rules',
+            e,
+            s,
+          );
+          _scheduleValidationFailure(
+            verification,
+            ReclaimVerificationProviderFailedException(
+              'Could not validate the response against the provider rules: $e',
+            ),
+          );
+          return;
+        }
       }
 
       logger.info('Starting claim creation');
@@ -966,6 +1101,18 @@ class _ClaimCreationWebClientState extends State<ClaimCreationWebClient>
         return;
       }
       logger.info('Claim creation is starting.. opening claim creation bottom sheet on extractedData');
+
+      final attempt = await _recordClaimAttempt(verification, claimCreationController, requestData);
+      await _reportBuilderEvent(
+        verification,
+        'request_claim_created',
+        requestClaimCreatedEventData(
+          trigger: ClaimTrigger.providerScript,
+          proofEngine: Attestor.instance.useTeeOperator ? 'TEE' : 'ZK',
+          requestId: requestData.requestHash,
+          attempt: attempt,
+        ),
+      );
 
       final Map<String, String>? extractedDataWitnessParameters = extractData['witnessParameters'];
 

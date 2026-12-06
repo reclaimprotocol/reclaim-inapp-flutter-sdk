@@ -8,6 +8,7 @@ import '../../data/providers.dart';
 import '../../theme/theme.dart';
 import '../../utils/data.dart';
 import '../../utils/params.dart';
+import '../../utils/session_display.dart';
 import '../claim_creation/claim_creation.dart';
 import '../icon/icons.dart';
 import '../icon/spinning_hour_glass.dart';
@@ -231,7 +232,15 @@ class ParamInfo {
     return ParamInfo(params: params);
   }
 
-  static ProvingParameter _addParamInSet(Set<ProvingParameter> provingParams, ProvingParameter param) {
+  /// Adds [param], merging it with an equal parameter already in the set.
+  ///
+  /// Returns null when the parameter is plumbing the claimant should not see
+  /// (see [isInternalParamKey]). Filtering here rather than at each call site
+  /// keeps every source — provider templates, witness params, proof context,
+  /// public data — on the same rule.
+  static ProvingParameter? _addParamInSet(Set<ProvingParameter> provingParams, ProvingParameter param) {
+    if (isInternalParamKey(param.key)) return null;
+
     final existingParam = provingParams.where((e) {
       return e.hashCode == param.hashCode;
     }).firstOrNull;

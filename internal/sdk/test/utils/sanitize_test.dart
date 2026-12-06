@@ -87,6 +87,35 @@ void main() {
       expect(result, contains('[REDACTED]'));
     });
 
+    test('redacts keys carrying a prefix', () {
+      // The pattern is word-boundary anchored for speed; a short leading run is
+      // still allowed so prefixed key names keep getting redacted.
+      expect(sanitizeLogMessage('access_token=ya29.abcdef'), 'access_token=[REDACTED]');
+      expect(sanitizeLogMessage('refresh_token: rt_9988'), 'refresh_token: [REDACTED]');
+      expect(sanitizeLogMessage('user_email=foo%40bar.com'), 'user_email=[REDACTED]');
+      expect(sanitizeLogMessage('userEmail=foo%40bar.com'), 'userEmail=[REDACTED]');
+      expect(sanitizeLogMessage('x-card-number=4111111111111111'), 'x-card-number=[REDACTED]');
+      expect(sanitizeLogMessage('billingAccountNumber=12345'), 'billingAccountNumber=[REDACTED]');
+    });
+
+    test('redacts PII query params in a url', () {
+      final result = sanitizeLogMessage('url=https://api.x.com/v2/me?email=foo%40bar.com&phone=9998887777 method=GET');
+      expect(result, isNot(contains('foo%40bar.com')));
+      expect(result, isNot(contains('9998887777')));
+      expect(result, contains('https://api.x.com/v2/me?email='));
+    });
+
+    test('stays linear on a large clean payload', () {
+      // Guards the word-boundary anchoring: before it, a 200KB provider payload
+      // took ~360ms on the UI isolate per log record.
+      final input = List.filled(20000, 'lorem ipsum dolor ').join();
+      final sw = Stopwatch()..start();
+      final result = sanitizeLogMessage(input);
+      sw.stop();
+      expect(result, input);
+      expect(sw.elapsedMilliseconds, lessThan(500));
+    });
+
     test('redacts multiple sensitive patterns in one string', () {
       const input = 'Cookie: session=abc; Authorization: Bearer tk_123; user@test.com sent password=hunter2';
       final result = sanitizeLogMessage(input);
@@ -94,6 +123,27 @@ void main() {
       expect(result, isNot(contains('tk_123')));
       expect(result, isNot(contains('user@test.com')));
       expect(result, isNot(contains('hunter2')));
+    });
+  });
+
+  group('redactCredentials', () {
+    test('redacts cookies, authorization headers, bearer tokens, and secrets', () {
+      expect(redactCredentials('Cookie: session=abc123'), 'Cookie: [REDACTED]');
+      expect(redactCredentials('authorization: Basic dXNlcjpwYXNz'), 'authorization: [REDACTED]');
+      expect(redactCredentials('Bearer eyJhbGciOiJIUzI1NiJ9.test.sig'), 'Bearer [REDACTED]');
+      expect(redactCredentials('api_key: sk-12345'), 'api_key: [REDACTED]');
+      expect(redactCredentials('password: hunter2'), 'password: [REDACTED]');
+    });
+
+    test('redacts raw request/response bodies', () {
+      expect(redactCredentials('responseBody=encrypted_data'), 'responseBody=[REDACTED]');
+    });
+
+    test('leaves personal data untouched, unlike sanitizeLogMessage', () {
+      const input = 'User logged in: user@example.com, phone=9998887777';
+      final result = redactCredentials(input);
+      expect(result, contains('user@example.com'));
+      expect(result, contains('phone=9998887777'));
     });
   });
 }

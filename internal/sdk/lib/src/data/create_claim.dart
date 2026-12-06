@@ -30,8 +30,23 @@ class ProviderClaimData {
   Map<String, dynamic> toJson() => _$ProviderClaimDataToJson(this);
 }
 
+/// How a witness attested the claim, as carried in `witnesses[].claimAttestation`.
+///
+/// Every Verification Client emits the same envelope so consumers branch on
+/// [VerificationCredentials.type] rather than on which client produced the
+/// proof. This SDK's attestor runs alongside the client, so it always reports
+/// `embedded-attestor`; portals reports `confidential-space`. Consumers read
+/// an absent `type` as this value, so proofs minted before the field existed
+/// keep verifying unchanged.
+///
+/// Declared top-level because `json_serializable` writes defaults into the
+/// generated file's own scope, where a class static isn't in scope.
+const embeddedAttestorType = 'embedded-attestor';
+
 @JsonSerializable()
 class VerificationCredentials {
+  @JsonKey(defaultValue: embeddedAttestorType)
+  final String type;
   @JsonKey(name: 'attestor_address')
   final String attestorAddress;
   @JsonKey(name: 'claim_signature')
@@ -39,7 +54,12 @@ class VerificationCredentials {
   @JsonKey(includeIfNull: false, name: 'attestation_report')
   final String? attestationReport;
 
-  const VerificationCredentials({required this.attestorAddress, required this.claimSignature, this.attestationReport});
+  const VerificationCredentials({
+    this.type = embeddedAttestorType,
+    required this.attestorAddress,
+    required this.claimSignature,
+    this.attestationReport,
+  });
 
   factory VerificationCredentials.fromJson(Map<String, dynamic> json) => _$VerificationCredentialsFromJson(json);
 

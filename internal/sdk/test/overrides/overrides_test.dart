@@ -63,6 +63,44 @@ void main() {
       expect(retrieved!.attestor3BrowserRpcUrl, 'https://test2.com');
       expect(retrieved.isInspectable, false);
     });
+
+    test('exposes the configured Builder verification override', () {
+      const override = ReclaimBuilderVerificationOverride(
+        baseUrl: 'https://builder.example.test',
+        verificationClientId: '550e8400-e29b-41d4-a716-446655440000',
+      );
+
+      ReclaimOverride.set(override);
+
+      expect(ReclaimOverrides.builderVerification, same(override));
+    });
+
+    test('Builder verification override defaults verificationClientId to the in-app SDK id', () {
+      const override = ReclaimBuilderVerificationOverride(baseUrl: 'https://builder.example.test');
+
+      expect(override.verificationClientId, ReclaimBuilderVerificationOverride.inAppSdkVerificationClientId);
+    });
+
+    test('Builder verification override keeps an explicit verificationClientId', () {
+      const override = ReclaimBuilderVerificationOverride(
+        baseUrl: 'https://builder.example.test',
+        verificationClientId: '550e8400-e29b-41d4-a716-446655440000',
+      );
+
+      expect(override.verificationClientId, '550e8400-e29b-41d4-a716-446655440000');
+    });
+
+    test('Builder verification override copyWith(null) keeps the current verificationClientId', () {
+      const original = ReclaimBuilderVerificationOverride(
+        baseUrl: 'https://builder.example.test',
+        verificationClientId: '550e8400-e29b-41d4-a716-446655440000',
+      );
+
+      final copied = original.copyWith(baseUrl: 'https://builder2.example.test');
+
+      expect(copied.verificationClientId, '550e8400-e29b-41d4-a716-446655440000');
+      expect(copied.baseUrl, 'https://builder2.example.test');
+    });
   });
 
   group('_TestingOverride', () {
@@ -88,6 +126,13 @@ void main() {
       final override = const _TestingOverride(attestor3BrowserRpcUrl: 'https://test.com', isInspectable: true);
 
       expect(override.type, _TestingOverride);
+    });
+
+    test('Builder verification override defaults baseUrl to production Builder', () {
+      const override = ReclaimBuilderVerificationOverride();
+
+      expect(override.baseUrl, 'https://build.reclaimprotocol.org');
+      expect(override.baseUrl, ReclaimBuilderVerificationOverride.defaultBaseUrl);
     });
   });
 }

@@ -1,37 +1,35 @@
 name: reclaim_tee_operator_flutter
 description: Reclaim Protocol's TEE (Trusted Execution Environment) + MPC protocol operator for HTTP Request verification & attestation powered by a native library
-version: 3.4.0
+version: 4.3.0
 homepage: https://reclaimprotocol.org
 publish_to: none
 
 environment:
-  sdk: '>=3.13.0 <4.0.0'
-  flutter: '>=3.47.0'
+  sdk: '>=3.14.0 <4.0.0'
+  flutter: '>=3.50.0'
 
 dependencies:
+  code_assets: ">=1.0.0 <3.0.0"
+  cronet_http: ^1.9.0
+  cupertino_http: ">=2.4.0 <4.0.0"
+  ffi: ^2.2.0
   flutter:
     sdk: flutter
-  ffi: ^2.0.1
-  plugin_platform_interface: ^2.0.0
-  logging: ^1.0.0
-  http: ^1.3.0
-  cronet_http: ^1.3.2
-  cupertino_http: ^3.0.2
+  hooks: ^2.2.0
+  http: ^1.6.0
+  logging: ^1.3.0
+  material_ui: ^1.4.0
+  measure_performance: ^1.2.0
+  path: ^1.9.1
+  plugin_platform_interface: ^2.1.8
+  pool: ^1.5.3
   retry: ^3.1.2
-  path: ^1.9.0
-  measure_performance: ^1.1.0
-  pool: ^1.5.2
-  hooks: ^2.0.2
-  code_assets: ^1.0.0
-  native_synchronization: ^0.3.1
-  material_ui: ^1.0.0
+  # native_synchronization: ^0.3.1
 dev_dependencies:
-  ffigen: ^21.0.0
+  ffigen: ^23.0.0
+  flutter_lints: ^6.0.0
   flutter_test:
     sdk: flutter
-  flutter_lints: ^6.0.0
-  yaml_edit: ^2.2.1
-  version: ^3.0.2
 
 flutter:
   # This section identifies this Flutter project as a plugin project.

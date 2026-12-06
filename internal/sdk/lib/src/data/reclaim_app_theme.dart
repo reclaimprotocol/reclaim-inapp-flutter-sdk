@@ -297,6 +297,7 @@ class ReclaimAppThemeInfo {
       privacyPolicyLink: privacyPolicyLink,
       potentialFailureReasonsLink: potentialFailureReasonsLink,
       secureAndPrivateText: secureAndPrivateText,
+      preferredLocale: preferredLocale,
     );
   }
 }

@@ -71,6 +71,8 @@ class ReclaimDataProviders {
 class HttpProvider {
   @JsonKey(name: "name")
   final String? name;
+  @JsonKey(name: "displayName")
+  final String? displayName;
   @JsonKey(name: "description")
   final String? description;
   @JsonKey(name: "logoUrl")
@@ -95,6 +97,12 @@ class HttpProvider {
   final InjectionType? injectionType;
   @JsonKey(name: "disableRequestReplay")
   final bool? disableRequestReplay;
+
+  /// JSON object string of Hawkeye interception settings from the Builder
+  /// recipe (`clientOptions.inapp.interceptorOptions.interceptorSettings`).
+  /// Keys override the `interceptionOptions` feature flag for this provider.
+  @JsonKey(name: "interceptorSettings")
+  final String? interceptorSettings;
   @JsonKey(name: "providerHash")
   final String? providerHash;
   @JsonKey(name: "additionalClientOptions")
@@ -112,6 +120,7 @@ class HttpProvider {
 
   const HttpProvider({
     this.name,
+    this.displayName,
     this.description,
     required this.logoUrl,
     this.providerType,
@@ -124,6 +133,7 @@ class HttpProvider {
     this.isVerified,
     this.injectionType,
     this.disableRequestReplay,
+    this.interceptorSettings,
     this.providerHash,
     this.additionalClientOptions,
     this.verificationType,
@@ -144,6 +154,7 @@ class HttpProvider {
   HttpProvider copyWithLoginUrl(String? newLoginUrl) {
     return HttpProvider(
       name: name,
+      displayName: displayName,
       description: description,
       logoUrl: logoUrl,
       providerType: providerType,
@@ -156,6 +167,7 @@ class HttpProvider {
       isVerified: isVerified,
       injectionType: injectionType,
       disableRequestReplay: disableRequestReplay,
+      interceptorSettings: interceptorSettings,
       providerHash: providerHash,
       additionalClientOptions: additionalClientOptions,
       verificationType: 'AI',
@@ -170,12 +182,18 @@ enum UrlType { REGEX, CONSTANT, TEMPLATE }
 
 enum RequestMethodType {
   GET,
-  POST;
+  POST,
+  PUT,
+  PATCH,
+  DELETE;
 
   factory RequestMethodType.fromString(String value) {
     return switch (value.toLowerCase().trim()) {
       'get' => RequestMethodType.GET,
       'post' => RequestMethodType.POST,
+      'put' => RequestMethodType.PUT,
+      'patch' => RequestMethodType.PATCH,
+      'delete' => RequestMethodType.DELETE,
       _ => throw Exception('Invalid request method type: $value'),
     };
   }
@@ -258,6 +276,10 @@ class DataProviderRequest {
   final WriteRedactionMode? writeRedactionMode;
   @JsonKey(name: "bodySniff")
   final BodySniff? bodySniff;
+  @JsonKey(name: "headers", defaultValue: {})
+  final Map<String, String> headers;
+  @JsonKey(name: "additionalClientOptions")
+  final Map<String, dynamic>? additionalClientOptions;
   @JsonKey(name: "credentials", defaultValue: WebCredentialsType.INCLUDE, fromJson: WebCredentialsType.fromString)
   final WebCredentialsType credentials;
   @JsonKey(name: "requestHash")
@@ -276,6 +298,8 @@ class DataProviderRequest {
     required this.responseRedactions,
     this.writeRedactionMode,
     this.bodySniff,
+    this.headers = const {},
+    this.additionalClientOptions,
     this.requestHash,
     this.expectedPageUrl,
     required this.credentials,
@@ -354,6 +378,8 @@ class DataProviderRequest {
     List<ResponseMatch>? responseMatches,
     List<ResponseRedaction>? responseRedactions,
     BodySniff? bodySniff,
+    Map<String, String>? headers,
+    Map<String, dynamic>? additionalClientOptions,
     String? requestHash,
     String? expectedPageUrl,
     WebCredentialsType? credentials,
@@ -365,6 +391,8 @@ class DataProviderRequest {
       responseMatches: responseMatches ?? this.responseMatches,
       responseRedactions: responseRedactions ?? this.responseRedactions,
       bodySniff: bodySniff ?? this.bodySniff,
+      headers: headers ?? this.headers,
+      additionalClientOptions: additionalClientOptions ?? this.additionalClientOptions,
       requestHash: requestHash ?? this.requestHash,
       expectedPageUrl: expectedPageUrl ?? this.expectedPageUrl,
       credentials: credentials ?? this.credentials,

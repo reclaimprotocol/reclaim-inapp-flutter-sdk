@@ -270,6 +270,15 @@ class Attestor {
 
   static const _computeTimeout = Duration(seconds: 60);
 
+  /// The most time an extraction may take, including retries. Each attempt
+  /// times out after [_computeTimeout] and is retried, so without this deadline
+  /// an attestor that never replies could hold a verification for many minutes.
+  static const extractionDeadline = Duration(minutes: 2);
+
+  /// Returns the JSON value at [jsonPath] in [json].
+  ///
+  /// Throws a [TimeoutException] if the attestor doesn't reply within
+  /// [extractionDeadline].
   Future<String> extractJSONValueIndex(String json, String jsonPath) {
     return useClient(
       (attestor) {
@@ -279,9 +288,13 @@ class Attestor {
       timeout: _computeTimeout,
       retryOnTimeout: true,
       canMarkNotResponding: true,
-    );
+    ).timeout(extractionDeadline);
   }
 
+  /// Returns the HTML element at [xpathExpression] in [html].
+  ///
+  /// Throws a [TimeoutException] if the attestor doesn't reply within
+  /// [extractionDeadline].
   Future<String> extractHtmlElement(String html, String xpathExpression) {
     return useClient(
       (attestor) {
@@ -291,7 +304,7 @@ class Attestor {
       timeout: _computeTimeout,
       retryOnTimeout: true,
       canMarkNotResponding: true,
-    );
+    ).timeout(extractionDeadline);
   }
 
   Future<void> close() {

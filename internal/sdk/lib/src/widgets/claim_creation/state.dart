@@ -175,6 +175,16 @@ class ClaimCreationControllerState {
   final ReclaimException? clientError;
   final List<CreateClaimOutput>? aiProofs;
 
+  /// How many times a claim has been attempted for each request this
+  /// provider's session, keyed by `requestHash`. Reported as `attempt` on
+  /// `request_claim_created` and `request_claim_completed`.
+  ///
+  /// Deliberately not cleared by [copyWith]'s `claimsByRequest` reset path
+  /// (`requestRetry`): a whole-session retry is exactly when this count must
+  /// keep climbing, not reset. It only starts over because a new provider
+  /// constructs a new [ClaimCreationControllerState] from scratch.
+  final Map<String, int> attemptCountByRequestId;
+
   /// An exception raised by provider script that halts any and all verification & proof generation activity.
   final ReclaimVerificationProviderScriptException? providerError;
 
@@ -190,6 +200,7 @@ class ClaimCreationControllerState {
     this.clientError,
     this.canExpectManyClaims = false,
     this.aiProofs,
+    this.attemptCountByRequestId = const {},
   });
 
   int get _maxExpectedClaims {
@@ -333,6 +344,7 @@ class ClaimCreationControllerState {
     ReclaimVerificationProviderScriptException? providerError,
     Optional<ReclaimException?> clientError = const Optional<ReclaimException?>.none(),
     List<CreateClaimOutput>? aiProofs,
+    Map<String, int>? attemptCountByRequestId,
   }) {
     return ClaimCreationControllerState(
       httpProvider: httpProvider ?? this.httpProvider,
@@ -347,6 +359,7 @@ class ClaimCreationControllerState {
       providerError: providerError ?? this.providerError,
       clientError: clientError.map(value: (value) => value, none: () => this.clientError),
       aiProofs: aiProofs ?? this.aiProofs,
+      attemptCountByRequestId: attemptCountByRequestId ?? this.attemptCountByRequestId,
     );
   }
 }

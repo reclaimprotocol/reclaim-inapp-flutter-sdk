@@ -89,12 +89,9 @@ class LogEntry {
     final int safeLength = truncateLongerInformation ? 500 : 2000;
     final level = record.level;
     final eventType = level is LevelWithEvent ? level.eventType : null;
+    final isVerbose = isVerboseLevel(level);
 
-    final message = truncateLogString(
-      record.message,
-      skip: eventType == LogEventType.CLAIM_CREATION_STARTED,
-      maxLength: safeLength,
-    );
+    final message = truncateLogString(record.message, skip: isVerbose, maxLength: safeLength);
     final logLineBuffer = StringBuffer(message);
 
     final error = record.error;
@@ -102,7 +99,7 @@ class LogEntry {
     if (error != null) {
       logLineBuffer.write('\n');
       final errorStr = error.toString();
-      logLineBuffer.writeln(truncateLogString(errorStr, maxLength: safeLength));
+      logLineBuffer.writeln(truncateLogString(errorStr, skip: isVerbose, maxLength: safeLength));
       if (record.stackTrace != null) {
         logLineBuffer.write('\n');
         // Cap stack traces dynamically to prevent unbounded logs
@@ -114,7 +111,7 @@ class LogEntry {
 
     return LogEntry(
       sessionIdentity: fallbackSessionIdentity.merge(identity),
-      logLine: record.level > Level.FINE ? sanitizeLogMessage(messageToSanitize) : messageToSanitize,
+      logLine: isVerbose ? messageToSanitize : sanitizeLogMessage(messageToSanitize),
       sequence: record.sequenceNumber,
       type: record.loggerName,
       time: record.time,
@@ -168,6 +165,19 @@ class LogEntry {
     }
     return lines.join('\n');
   }
+
+  /// Whether a record at [level] is verbose, i.e. only exists because the user
+  /// turned troubleshooting mode on.
+  ///
+  /// Verbose records are kept verbatim — full urls, full payloads, no cap — and
+  /// are not redacted, because the whole point of turning troubleshooting on is
+  /// to see them. Records at INFO and above ship with the default log level, so
+  /// they are always capped and redacted.
+  static bool isVerboseLevel(Level level) => isVerboseLevelValue(level.value);
+
+  /// [isVerboseLevel] for a raw level value, for use where only the numeric
+  /// level survived (e.g. after crossing an isolate boundary).
+  static bool isVerboseLevelValue(int levelValue) => levelValue <= Level.FINE.value;
 
   static String truncateLogString(String message, {bool skip = false, int maxLength = 2000}) {
     message = message.trim();

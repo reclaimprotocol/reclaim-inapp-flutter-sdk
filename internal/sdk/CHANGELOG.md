@@ -1,3 +1,58 @@
+## 0.46.1
+
+* A provider request with a constant URL matches only that exact URL. The matcher used to accept
+  any URL containing it, such as `https://studio.youtube.com/?approve_browser_access=true` for
+  `https://studio.youtube.com/`, and the claim then proved the longer URL, so Builder rejected the
+  proof with "Proof by required hash … was not found". Template URLs are anchored at the start
+  only, since their claim keeps the template; a provider that needs to accept extra query or
+  path text should use a template such as `https://studio.youtube.com/{{query}}`.
+
+* The verification review screen shows a placeholder when the app has no logo: the first letter
+  of its name, or a generic app icon when it has no name. It used to leave an empty space after
+  the provider logo and arrow, for example for a Builder organization with no logo.
+
+## 0.46.0
+
+* Fix Hawkeye's default `PROXY` fetch hook for `fetch(Request)` calls: the request's own method
+  and headers are kept, and the caller's arguments are forwarded unchanged unless a middleware
+  edits them. A POST `Request` with a body no longer fails with "Request has method 'GET' and
+  cannot have a body", which stalled pages such as Ticketmaster's sign-in.
+* Builder providers can choose how Hawkeye hooks `fetch` from their recipe:
+  `clientOptions.inapp.interceptorOptions.interceptorSettings` is a JSON object string with
+  `interceptionMethod` (`PROXY`, `GETTER_SETTER` or `DIRECT_REPLACEMENT`),
+  `disableFormIntercept` and `delayFormSubmitForFetch`. Keys it sets override the
+  `interceptionOptions` feature flag; malformed settings are ignored as a whole.
+* Ignore messages posted to the `ReactNativeWebView` shim that are not claim requests (for
+  example a site's consent banner), instead of failing with a `Null` type error.
+* Builder claimant details never report a 0×0 viewport: before the first layout (add-to-app),
+  the size comes from the view's physical size.
+* Report `user_interaction_summary` every 30 seconds (counts of clicks, scrolls, characters,
+  special keys and sign-in submits; never typed values) and
+  `verification_client_visibility_hidden` / `_shown` when the app goes to the background or
+  returns, during Builder provider runs.
+* Resolve Builder-hosted provider and app logos given as relative paths (`/images/<id>`)
+  against the Builder URL.
+
+## 0.45.0
+
+* Add Builder verification mode: `api=2` links bootstrap a Builder session, report lifecycle
+  events, resolve runtime config (with `clientVersion` and claimant details) and submit raw
+  proofs to Builder. Builder sessions always use the TEE operator.
+* Builder transport defaults to `https://build.reclaimprotocol.org` and the in-app
+  Verification Client ID; `ReclaimBuilderVerificationOverride` still overrides it.
+* Submit a bounded problem (`reasonCode`, `retryable`) on Builder failures; a rejected proof
+  (`invalid-proof`) is not retried.
+* `VerificationCredentials.type` (`embedded-attestor` or `confidential-space`) is optional and
+  defaults to `embedded-attestor`, so proofs and code from before the field keep working.
+* Generated Builder client: unknown enum values decode to `unknownDefaultOpenApi` instead of
+  failing, session ids are URL-encoded in paths, and transient transport errors are retried.
+* Feature flag fallbacks now match what the feature-flag backend serves.
+* Ignore an app info lookup superseded by a newer one.
+
+## 0.43.0
+
+* Downgrade secure storage and permission handler to support older versions of android compile sdk requirement
+
 ## 0.42.1
 
 * Fix "No MaterialLocalizations found" by localizing with material_ui's and cupertino_ui's delegates instead of the ones from flutter_localizations
